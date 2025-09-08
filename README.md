@@ -1,26 +1,26 @@
-\# Word Connotation Classifier (Good vs Bad)
+# Word Connotation Classifier (Good vs Bad)
 
 ---
 
 
 
-A lightweight, NumPy-only neural network that predicts whether a \*\*single English word\*\* has a positive (“good”) or negative (“bad”) connotation.  
+A lightweight, NumPy-only neural network that predicts whether a **single English word** has a positive (“good”) or negative (“bad”) connotation.  
 
 It uses a simple character-feature MLP, trains with live accuracy/loss plots, and saves a tiny CLI for interactive queries.
 
 
 
-\## What’s inside
+## What’s inside
 
 
 
-\- `train\_word\_connotation.py` — trains the MLP, shows \*\*live\*\* accuracy \& loss, saves `word\_connotation\_model.npz`
+- `train_word_connotation.py` — trains the MLP, shows **live** accuracy & loss, saves `word_connotation_model.npz`
 
-\- `word\_connotation\_cli.py` — CLI to query a trained model for any word
+- `word_connotation_cli.py` — CLI to query a trained model for any word
 
-\- `word\_connotation\_dictionary\_only\_words.csv` — dictionary-only dataset in `word,label` format  
+- `word_connotation_dictionary_only_words.csv` — dictionary-only dataset in `word,label` format  
 
-&nbsp; \*\*Download:\*\* \[word\_connotation\_dictionary\_only\_words.csv](sandbox:/mnt/data/word\_connotation\_dictionary\_only\_words.csv)
+&nbsp; **Download:** [word_connotation_dictionary_only_words.csv](sandbox:/mnt/data/word_connotation_dictionary_only_words.csv)
 
 
 
@@ -28,11 +28,11 @@ It uses a simple character-feature MLP, trains with live accuracy/loss plots, an
 
 
 
-\## Quick start
+## Quick start
 
 
 
-\### 1) Install deps
+### 1) Install deps
 
 ```bash
 
@@ -46,7 +46,7 @@ python3 -m pip install numpy pandas matplotlib
 
 
 
-\### 2) Train
+### 2) Train
 
 
 
@@ -54,7 +54,7 @@ Put the three files in the same folder and run:
 
 ```bash
 
-python3 train\_word\_connotation.py
+python3 train_word_connotation.py
 
 ```
 
@@ -66,7 +66,7 @@ python3 train\_word\_connotation.py
 
 You’ll see live plots of training/validation accuracy and training loss.
 
-A model file word\_connotation\_model.npz will be saved in the working directory.
+A model file word_connotation_model.npz will be saved in the working directory.
 
 
 
@@ -74,7 +74,7 @@ A model file word\_connotation\_model.npz will be saved in the working directory
 
 
 
-\### 3) Query (CLI)
+### 3) Query (CLI)
 
 
 
@@ -84,15 +84,15 @@ After training:
 
 ```bash
 
-python3 word\_connotation\_cli.py perfect grim honest fraud neat
+python3 word_connotation_cli.py perfect grim honest fraud neat
 
-\# or interactively:
+# or interactively:
 
-python3 word\_connotation\_cli.py
+python3 word_connotation_cli.py
 
-\# > perfect
+# > perfect
 
-\# perfect: good (confidence=0.83)
+# perfect: good (confidence=0.83)
 
 ```
 
@@ -102,7 +102,7 @@ python3 word\_connotation\_cli.py
 
 
 
-\### How it works (short)
+### How it works (short)
 
 
 
@@ -122,11 +122,11 @@ Plots: live accuracy (train/val) and training loss per epoch
 
 
 
-\### Dataset
+### Dataset
 
 
 
-File: word\_connotation\_dictionary\_only\_words.csv
+File: word_connotation_dictionary_only_words.csv
 
 Format: word,label (labels are good or bad)
 
@@ -172,7 +172,7 @@ Tip: You can add more rows (same word,label format). Keep to dictionary words fo
 
 
 
-\### Training tips
+### Training tips
 
 
 
