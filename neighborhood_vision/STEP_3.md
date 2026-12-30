@@ -31,12 +31,18 @@ Try these edits one at a time:
 
    ```powershell
    New-Item -ItemType Directory -Force artifacts | Out-Null
-   Compress-Archive -LiteralPath neighborhood_vision\camvid.py, neighborhood_vision\overlay.py, neighborhood_vision\unet.py, neighborhood_vision\train_unet.py -DestinationPath artifacts\camvid-step3-source.zip -Force
+   Compress-Archive -LiteralPath neighborhood_vision\camvid.py, neighborhood_vision\overlay.py, neighborhood_vision\unet.py, neighborhood_vision\train_unet.py, neighborhood_vision\compare_upsampling.py -DestinationPath artifacts\camvid-step3-source.zip -Force
    ```
 
 3. Run **Define the U-Net** and **Verify the accelerator**. The device check reports the assigned hardware, such as `Verified cuda on Tesla T4`. Then run **Prepare CamVid**, **Trace the U-Net**, and **Debug on four images**. The trace checks the shapes before you train. The debug cell repeats one batch to reveal errors in preprocessing, loss, or gradient flow. It uses its own weights.
 4. Run **Train and save**. Use `epochs = 1` for the first end-to-end check or the default `12` for an initial experiment. Keep `batch_size = 8` as the same starting point for T4 GPU and TPU. Every batch produces logits, measures pixel cross-entropy, computes gradients, and updates the weights with AdamW. The training loop normalizes loss by the number of labeled pixels, and label `255` is ignored. Training uses complete shuffled batches. Validation and test pad the last batch with ignored examples to keep the shape fixed and count every real frame.
 5. Watch the training loss and validation mean IoU plots update after each epoch. Pick model settings using validation. Run **Evaluate** after those settings are settled. It reports held-out IoU, pixel errors, and a majority-class comparison. In `test.pixel_errors`, the `by_true_class` section counts how many labeled pixels of each actual class were predicted correctly or incorrectly. Ignored pixels are excluded. The notebook saves the best checkpoint by **validation target mIoU** and can download the metrics JSON alongside it.
+
+## Try Upsample Anything on a T4 GPU
+
+After **Train and save**, enable `run_upsample_anything` in **Compare Upsample Anything**. Start with `validation_frames = 3`. The notebook runs the saved U-Net at half resolution and sends the same six probability maps through bilinear and Upsample Anything. The latter also receives the full-resolution RGB image. The standard full-resolution U-Net is a separate reference. The cell shows the masks and reports wrong pixels, mean IoU, and upsampling time. Per-class results are saved in `upsample-anything-metrics.json` and included in the notebook’s export ZIP. [Upsample Anything paper](https://arxiv.org/abs/2511.16301)
+
+The pinned upstream `UPA` function runs a CUDA optimization loop for each image and returns an inference result. This notebook uses it as a validation-time upsampler for the model’s outputs. The trained decoder still uses its original layers, and the webcam remains on the standard preview path. [Pinned upstream implementation](https://github.com/seominseok0429/Upsample-Anything_Pytorch/blob/39251463a8bb352785c063c3c3f941f1dcdf4c51/src/upsample_anything.py)
 
 ## Load the weights on your PC
 

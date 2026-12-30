@@ -88,17 +88,22 @@ def train_epoch(model, batches, optimizer, device, sync=None) -> float:
     return (loss_total / pixel_total.clamp_min(1)).item()
 
 
+def pixel_confusion(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Rows are ground-truth classes and columns are predicted classes."""
+    count = len(CLASS_NAMES)
+    valid = target != IGNORE_ID
+    pairs = count * target[valid] + prediction[valid]
+    return torch.bincount(pairs, minlength=count * count).reshape(count, count)
+
+
 @torch.no_grad()
 def evaluate(model, batches, device) -> torch.Tensor:
-    """Rows are ground-truth classes and columns are predicted classes."""
     model.eval()
     count = len(CLASS_NAMES)
     confusion = torch.zeros((count, count), dtype=torch.int64)
     for images, target in batches:
         prediction = model(images.to(device)).argmax(dim=1).cpu()
-        valid = target != IGNORE_ID
-        pairs = count * target[valid] + prediction[valid]
-        confusion += torch.bincount(pairs, minlength=count * count).reshape(count, count)
+        confusion += pixel_confusion(prediction, target)
     return confusion
 
 
