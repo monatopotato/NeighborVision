@@ -23,6 +23,23 @@ def double_conv(in_channels: int, out_channels: int, *, dilation: int = 1) -> nn
     )
 
 
+class ResidualBlock(nn.Module):
+    """Refine bottleneck features without changing their shape."""
+
+    def __init__(self, channels: int, *, dilation: int):
+        super().__init__()
+        self.layers = nn.Sequential(
+            nn.Conv2d(channels, channels, kernel_size=3, padding=dilation, dilation=dilation, bias=False),
+            nn.BatchNorm2d(channels),
+            nn.ReLU(),
+            nn.Conv2d(channels, channels, kernel_size=3, padding=dilation, dilation=dilation, bias=False),
+            nn.BatchNorm2d(channels),
+        )
+
+    def forward(self, features: torch.Tensor) -> torch.Tensor:
+        return F.relu(features + self.layers(features))
+
+
 class GuidedUp(nn.Module):
     """Use encoder features to learn a blend between two resize methods."""
 
@@ -41,7 +58,10 @@ class GuidedUp(nn.Module):
 
 
 class UNet(nn.Module):
-    def __init__(self, base_channels: int = 16, upsampling: str = "transpose", upa_stride: int = 4):
+    def __init__(
+        self, base_channels: int = 16, upsampling: str = "transpose", upa_stride: int = 4,
+        bottleneck_blocks: int = 0,
+    ):
         super().__init__()
         if base_channels < 1:
             raise ValueError("base_channels must be positive")
@@ -49,15 +69,21 @@ class UNet(nn.Module):
             raise ValueError(f"Unknown U-Net upsampling method: {upsampling!r}")
         if upa_stride not in {2, 4}:
             raise ValueError("UPA score stride must be 2 or 4")
+        if not isinstance(bottleneck_blocks, int) or bottleneck_blocks < 0:
+            raise ValueError("The number of bottleneck blocks must be a nonnegative integer")
         self.base_channels = base_channels
         self.upsampling = upsampling
         self.upa_stride = upa_stride
+        self.bottleneck_blocks = bottleneck_blocks
         c = base_channels
         self.encoder1 = double_conv(3, c)
         self.encoder2 = double_conv(c, 2 * c)
         self.pool = nn.MaxPool2d(kernel_size=2, stride=2)
         dilation = 2 if upsampling == "upa" and upa_stride == 2 else 1
         self.bottleneck = double_conv(2 * c, 4 * c, dilation=dilation)
+        self.bottleneck_residuals = nn.Sequential(*(
+            ResidualBlock(4 * c, dilation=dilation) for _ in range(bottleneck_blocks)
+        ))
 
         if upsampling == "upa":
             self.head = nn.Conv2d(4 * c, len(CLASS_NAMES), kernel_size=1)
@@ -74,7 +100,7 @@ class UNet(nn.Module):
         skip1 = self.encoder1(image)
         skip2 = self.encoder2(self.pool(skip1))
         center_input = skip2 if self.upsampling == "upa" and self.upa_stride == 2 else self.pool(skip2)
-        center = self.bottleneck(center_input)
+        center = self.bottleneck_residuals(self.bottleneck(center_input))
         if self.upsampling == "upa":
             return self.head(center)
 
