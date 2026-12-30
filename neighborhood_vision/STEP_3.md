@@ -1,6 +1,6 @@
 # Step 3 · Build, train, and run a small U-Net
 
-Open [`unet.py`](unet.py) beside the [Colab notebook](step3_unet_colab.ipynb). `UNet.__init__` creates the trainable layers. `UNet.forward` connects them. `train_unet.py` supplies batches, computes the loss, updates weights, and evaluates the checkpoint. The notebook runs the same code you can edit here.
+Open the [Colab notebook](step3_unet_colab.ipynb) and find **Define the U-Net**. `UNet.__init__` creates the trainable layers. `UNet.forward` connects them. This cell writes the model to `unet_model.py` inside Colab. The local starting point is [`unet_model.py`](unet_model.py), and the training and checkpoint code live in `train_unet.py` and `unet.py`.
 
 ## Start with the layers
 
@@ -21,26 +21,26 @@ A `Conv2d` learns filters. `padding=1` on a `3×3` stride-1 convolution preserve
 Try these edits one at a time:
 
 1. **Make it narrower.** In the notebook’s shape trace, change `base_channels` from `16` to `8`. Predict the new concatenation widths and verify that the output still has six class channels.
-2. **Give a convolution wider context.** Change the second convolution inside `double_conv` to `kernel_size=5, padding=2`. Rebuild the source bundle and rerun the shape trace. The spatial dimensions should stay the same and the number of weights should increase.
-3. **Compare runs.** Change one setting, keep the data splits and seed fixed, and compare validation target mean IoU, per-class IoU, and epoch time. Look at small signs separately. Save each model with the exact source version that created it. When changing layer structure, update `ARCHITECTURE` in `unet.py` and train a new checkpoint before loading it in the webcam app.
+2. **Give a convolution wider context.** In **Define the U-Net**, change the second convolution inside `double_conv` to `kernel_size=5, padding=2`. Rerun the model cell and then the shape trace. The spatial dimensions should stay the same and the number of weights should increase.
+3. **Compare runs.** Change one setting, keep the data splits and seed fixed, and compare validation target mean IoU, per-class IoU, and epoch time. Look at small signs separately. Rerun **Train and save** for each architecture. Each run saves its own weights and a copy of the model source.
 
 ## Run the notebook on Colab
 
-1. Open [step3_unet_colab.ipynb](step3_unet_colab.ipynb) using **File → Upload notebook**. Under **Runtime → Change runtime type**, choose **T4 GPU** or **TPU**. Choose the same accelerator in Cell 1. T4 uses Colab’s installed CUDA PyTorch. TPU installs matching PyTorch/XLA packages. After the source upload, the notebook runs a tensor operation and reports the assigned device, such as `Verified cuda on Tesla T4`. [Colab runtime availability](https://research.google.com/colaboratory/faq.html) · [PyTorch/XLA 2.9 installation](https://pypi.org/project/torch-xla/2.9.0/)
-2. For the upload cell, select `artifacts/camvid-step3-source.zip`. After a local edit, rebuild it from the repo root and upload the new copy in a fresh runtime.
+1. Open [step3_unet_colab.ipynb](step3_unet_colab.ipynb) using **File → Upload notebook**. Under **Runtime → Change runtime type**, choose **T4 GPU** or **TPU**. Choose the same accelerator in Cell 1. T4 uses Colab’s installed CUDA PyTorch. TPU installs matching PyTorch/XLA packages. [Colab runtime availability](https://research.google.com/colaboratory/faq.html) · [PyTorch/XLA 2.9 installation](https://pypi.org/project/torch-xla/2.9.0/)
+2. For the upload cell, select `artifacts/camvid-step3-source.zip`. Rebuild it from the repo root when you change the support files. Architecture edits happen in the model cell.
 
    ```powershell
    New-Item -ItemType Directory -Force artifacts | Out-Null
    Compress-Archive -LiteralPath neighborhood_vision\camvid.py, neighborhood_vision\overlay.py, neighborhood_vision\unet.py, neighborhood_vision\train_unet.py -DestinationPath artifacts\camvid-step3-source.zip -Force
    ```
 
-3. Run **Prepare CamVid**, **Trace the U-Net**, and **Debug on four images**. The trace checks the shapes before you train. The debug cell repeats one batch to reveal errors in preprocessing, loss, or gradient flow. It uses its own weights.
+3. Run **Define the U-Net** and **Verify the accelerator**. The device check reports the assigned hardware, such as `Verified cuda on Tesla T4`. Then run **Prepare CamVid**, **Trace the U-Net**, and **Debug on four images**. The trace checks the shapes before you train. The debug cell repeats one batch to reveal errors in preprocessing, loss, or gradient flow. It uses its own weights.
 4. Run **Train and save**. Use `epochs = 1` for the first end-to-end check or the default `12` for an initial experiment. Keep `batch_size = 8` as the same starting point for T4 GPU and TPU. Every batch produces logits, measures pixel cross-entropy, computes gradients, and updates the weights with AdamW. The training loop normalizes loss by the number of labeled pixels, and label `255` is ignored. Training uses complete shuffled batches. Validation and test pad the last batch with ignored examples to keep the shape fixed and count every real frame.
 5. Watch the training loss and validation mean IoU plots update after each epoch. Pick model settings using validation. Run **Evaluate** after those settings are settled. It prints held-out per-class IoU, the mean across the five requested classes, and a majority-class comparison. The notebook saves the best checkpoint by **validation target mIoU** and can download the metrics JSON alongside it.
 
 ## Load the weights on your PC
 
-Download `camvid-unet.pt` in the last notebook cell and place it in the local repo’s `artifacts` directory. Use the same `unet.py` you uploaded to Colab. The checkpoint stores the model weights and batch-normalization buffers as CPU tensors, plus the base width, RGB preprocessing, class mapping, and input size. The desktop loader reconstructs the model, loads the `state_dict`, sets evaluation mode, and runs it on the CPU. [PyTorch saving and loading guide](https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html)
+Download and extract `camvid-unet-export.zip` from the last notebook cell. Place `camvid-unet.pt` in the local repo’s `artifacts` directory. If you edited the notebook’s model cell, copy the exported `unet_model.py` to `neighborhood_vision/unet_model.py`. The preview checks that the source matches the checkpoint. It builds the model, loads the `state_dict`, sets evaluation mode, and runs it on the CPU. [PyTorch saving and loading guide](https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html)
 
 If PyTorch is missing locally, install it once in your project environment:
 

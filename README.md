@@ -17,8 +17,8 @@ Choose your built-in camera, external webcam, or a local video file, then select
 ## Prepare the data and train
 
 1. Follow the [CamVid preparation guide](neighborhood_vision/STEP_2.md) to pair frames with masks, split by recording, and inspect class coverage.
-2. Open the [U-Net training notebook](neighborhood_vision/step3_unet_colab.ipynb) in Google Colab. The [training guide](neighborhood_vision/STEP_3.md) shows how to package the source, choose a T4 GPU or TPU, and trace the layers. Training plots update after each epoch.
-3. Download the best validation checkpoint as `camvid-unet.pt` and place it in `artifacts/`. Dataset files and checkpoints are kept locally.
+2. Open the [U-Net training notebook](neighborhood_vision/step3_unet_colab.ipynb) in Google Colab. Edit the layers in **Define the U-Net**, then trace them before training. The [training guide](neighborhood_vision/STEP_3.md) covers the source upload and accelerator setup. Training plots update after each epoch.
+3. Download and extract `camvid-unet-export.zip`. Place `camvid-unet.pt` in `artifacts/`. If you customized the model, copy the exported `unet_model.py` to `neighborhood_vision/unet_model.py`.
 
 To load the checkpoint on your PC:
 
