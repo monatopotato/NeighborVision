@@ -1,188 +1,34 @@
-# Word Connotation Classifier (Good vs Bad)
+# Neighborhood Vision
 
----
+Neighborhood Vision runs semantic segmentation on webcam footage or a saved video. The desktop app shows the source frame alongside a mask for a selected class: tree, car, building, road, or sign. It uses a small PyTorch U-Net trained from random initialization on CamVid.
 
+## Run the desktop preview
 
+From the repository root in Windows PowerShell, using Python 3.11 with Tkinter:
 
-A lightweight, NumPy-only neural network that predicts whether a **single English word** has a positive (“good”) or negative (“bad”) connotation.  
-
-It uses a simple character-feature MLP, trains with live accuracy/loss plots, and saves a tiny CLI for interactive queries.
-
-
-
-## What’s inside
-
-
-
-- `train_word_connotation.py` — trains the MLP, shows **live** accuracy & loss, saves `word_connotation_model.npz`
-
-- `word_connotation_cli.py` — CLI to query a trained model for any word
-
-- `word_connotation_dictionary_only_words.csv` — dictionary-only dataset in `word,label` format  
-
-&nbsp; **Download:** [word_connotation_dictionary_only_words.csv](sandbox:/mnt/data/word_connotation_dictionary_only_words.csv)
-
-
-
----
-
-
-
-## Quick start
-
-
-
-### 1) Install deps
-
-```bash
-
-python3 -m pip install numpy pandas matplotlib
-
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r neighborhood_vision\requirements.txt
+.\.venv\Scripts\python.exe -m neighborhood_vision.preview
 ```
 
+Choose your built-in camera, external webcam, or a local video file, then select **Start**. The preview starts with a synthetic mask so you can check frame alignment before training. See the [desktop app guide](neighborhood_vision/README.md) for input, output, and audio test controls.
 
+## Prepare the data and train
 
----
+1. Follow the [CamVid preparation guide](neighborhood_vision/STEP_2.md) to pair frames with masks, split by recording, and inspect class coverage.
+2. Open the [U-Net training notebook](neighborhood_vision/step3_unet_colab.ipynb) in Google Colab. The [training guide](neighborhood_vision/STEP_3.md) shows how to package the source, choose a T4 GPU or TPU, and trace the layers. Training plots update after each epoch.
+3. Download the best validation checkpoint as `camvid-unet.pt` and place it in `artifacts/`. Dataset files and checkpoints are kept locally.
 
+To load the checkpoint on your PC:
 
-
-### 2) Train
-
-
-
-Put the three files in the same folder and run:
-
-```bash
-
-python3 train_word_connotation.py
-
+```powershell
+.\.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+.\.venv\Scripts\python.exe -m neighborhood_vision.preview --checkpoint artifacts\camvid-unet.pt --class-name tree
 ```
 
+Use `--class-name car`, `building`, `road`, or `sign` to highlight another class.
 
+## Roadmap
 
----
-
-
-
-You’ll see live plots of training/validation accuracy and training loss.
-
-A model file word_connotation_model.npz will be saved in the working directory.
-
-
-
----
-
-
-
-### 3) Query (CLI)
-
-
-
-After training:
-
-
-
-```bash
-
-python3 word_connotation_cli.py perfect grim honest fraud neat
-
-# or interactively:
-
-python3 word_connotation_cli.py
-
-# > perfect
-
-# perfect: good (confidence=0.83)
-
-```
-
-
-
----
-
-
-
-### How it works (short)
-
-
-
-Featurizer: character counts for a–z, plus word length and underscore count (underscores should be 0 for dictionary words)
-
-
-
-Model: 1 hidden layer MLP (ReLU → Softmax), categorical cross-entropy
-
-
-
-Plots: live accuracy (train/val) and training loss per epoch
-
-
-
----
-
-
-
-### Dataset
-
-
-
-File: word_connotation_dictionary_only_words.csv
-
-Format: word,label (labels are good or bad)
-
-Count: ~3,040 real English words (letters a–z only), deduped, no numeric/underscore variants.
-
-
-
-Preview (first 10 rows)
-
-```bash
-
-word	    label
-
-abound	    good
-
-abounds	    good
-
-abundance   good
-
-abundant    good
-
-acclaim	    good
-
-abandoned   bad
-
-abduction   bad
-
-abhor	    bad
-
-abhorrent   bad
-
-abrasive    bad
-
-
-
-Tip: You can add more rows (same word,label format). Keep to dictionary words for best results.
-
-```
-
-
-
----
-
-
-
-### Training tips
-
-
-
-If validation accuracy looks too perfect, ensure you’re training on dictionary words (no artificial patterns).
-
-
-
-To make learning less trivial, include ambiguous words (e.g., “sick”, “wicked”) and let the model learn context-free priors.
-
-
-
-Reduce HIDDEN, LR, or EPOCHS for faster iterations. Increase for more capacity.
-
+The current app supports segmentation with a class selected at launch. The [project guide](PROJECT_GUIDE.md) tracks the next steps for typed requests and push-to-talk controls.

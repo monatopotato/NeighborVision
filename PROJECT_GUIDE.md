@@ -2,7 +2,7 @@
 
 Build a local app that shows a live camera feed beside a copy with a pixel mask for the class you ask for. Hold a key and say “Where is the tree?” The app displays the transcript, resolves it to `tree`, and highlights tree pixels in the output view. If the model finds no confident match, the app clears the overlay and displays “No confident match.”
 
-The existing project uses a NumPy MLP to classify a word from character counts. This project extends the same training workflow to two prediction problems: classifying every pixel in an image and transcribing a sequence of speech. Start the new code in its own directory within this repo so the original project remains runnable.
+The code in `neighborhood_vision/` starts with pixel classification for the webcam preview. Later steps add speech transcription and use the resulting text to select which class to highlight.
 
 ## Build target
 
