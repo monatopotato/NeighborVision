@@ -2,6 +2,7 @@
 
 import csv
 from functools import partial
+from math import isfinite
 from pathlib import Path
 from time import perf_counter
 
@@ -74,7 +75,22 @@ def match_target_size(target: torch.Tensor, size: tuple[int, int]) -> torch.Tens
     return F.interpolate(target.unsqueeze(1).float(), size=size, mode="nearest-exact").squeeze(1).long()
 
 
-def train_epoch(model, batches, optimizer, device, sync=None, *, class_weights=None) -> float:
+def soft_dice_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    """Average soft overlap loss over target classes present in the labeled batch."""
+    class_ids = torch.arange(1, logits.shape[1], device=logits.device).view(1, -1, 1, 1)
+    targets = labels.unsqueeze(1) == class_ids
+    valid = labels.unsqueeze(1) != IGNORE_ID
+    probabilities = logits.float().softmax(dim=1)[:, 1:] * valid
+    axes = (0, 2, 3)
+    intersection = (probabilities * targets).sum(dim=axes)
+    target_area = targets.sum(dim=axes)
+    denominator = probabilities.sum(dim=axes) + target_area
+    dice = 2 * intersection / denominator.clamp_min(1e-6)
+    present = target_area > 0
+    return ((1 - dice) * present).sum() / present.sum().clamp_min(1)
+
+
+def train_epoch(model, batches, optimizer, device, sync=None, *, class_weights=None, dice_weight=0.0) -> float:
     model.train()
     weights = class_weights.to(device) if class_weights is not None else None
     criterion = nn.CrossEntropyLoss(weight=weights, ignore_index=IGNORE_ID, reduction="sum")
@@ -92,6 +108,10 @@ def train_epoch(model, batches, optimizer, device, sync=None, *, class_weights=N
             normalizer = (weights[labels.masked_fill(~valid, 0)] * valid).sum()
         loss_sum = criterion(logits, labels)
         loss = loss_sum / normalizer.clamp_min(1)
+        if dice_weight:
+            dice = dice_weight * soft_dice_loss(logits, labels)
+            loss = loss + dice
+            loss_sum = loss_sum + dice * normalizer
         loss.backward()
         optimizer.step()
         loss_total += loss_sum.detach()
@@ -188,15 +208,19 @@ def majority_baseline(confusion: torch.Tensor, coverage: Path) -> dict:
 def fit(
     model: UNet, train_batches: DataLoader, val_batches: DataLoader, checkpoint: Path,
     device: torch.device, *, epochs: int, learning_rate: float, sync=None, on_epoch_end=None, class_weights=None,
+    dice_weight: float = 0.0,
 ) -> list[dict]:
     if epochs < 1 or learning_rate <= 0:
         raise ValueError("Use at least one epoch and a positive learning rate")
+    if not isfinite(dice_weight) or dice_weight < 0:
+        raise ValueError("The Dice weight must be finite and nonnegative")
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
     best_miou = -1.0
     history = []
     for epoch in range(1, epochs + 1):
         started = perf_counter()
-        loss = train_epoch(model, train_batches, optimizer, device, sync, class_weights=class_weights)
+        loss = train_epoch(model, train_batches, optimizer, device, sync,
+                           class_weights=class_weights, dice_weight=dice_weight)
         val = summarize(evaluate(model, val_batches, device))
         elapsed = perf_counter() - started
         history.append({"epoch": epoch, "loss": loss, "seconds": elapsed, "validation": val})

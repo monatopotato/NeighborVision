@@ -69,6 +69,14 @@ To test capacity on its own, keep your chosen score grid and loss fixed. Run wid
 
 The balanced loss uses the training split’s class coverage and caps weights at 4×. Inspect signs for both missed detections and false positives. If signs remain the weakest class, inspect their masks and image resolution before changing model depth. If you try another kernel size, keep the score grid and loss fixed and check the shapes before training.
 
+## Compare weighted cross-entropy with soft Dice on the T4
+
+1. Start a T4 runtime and select **T4 GPU** in the notebook setup. Use the same model path, width, bottleneck blocks, score grid, batch size, learning rate, seed, and epoch count for both runs.
+2. In **Train and save**, run **Class-balanced cross-entropy** as the baseline. Then run **Class-balanced cross-entropy + soft Dice** with `dice_weight = 0.3`. Each run starts from random weights with the same seed. If your current loss is plain **Cross-entropy**, you can run that as a third reference. The two weighted runs isolate the effect of Dice.
+3. After each run, evaluate the same validation frames. For **Official UPA only**, use **Preview official Upsample Anything** with the same `validation_frames` count, and save that run’s export ZIP before starting the next. Compare full-resolution validation mean IoU, sign IoU, and the wrong-pixel counts in `upsample-anything-metrics.json`. For **Standard U-Net**, compare the validation IoU in the run history. Use the held-out test after you choose a loss.
+
+The combined objective is `weighted cross-entropy + dice_weight × soft Dice loss`. Dice computes soft overlap using probabilities and averages over the five target classes present in the batch. Both loss terms exclude ignored pixels. During UPA-only training both terms use the encoder’s score grid. Training-loss values across the two objectives have different meanings, so use validation metrics and masks to choose between runs.
+
 ## Load the weights on your PC
 
 Download and extract `camvid-unet-export.zip` from the last notebook cell. Place `camvid-unet.pt` in the local repo’s `artifacts` directory. If you edited the notebook’s model cell, copy the exported `unet_model.py` to `neighborhood_vision/unet_model.py`. The preview checks that the source matches the checkpoint. It builds the model, loads the `state_dict`, sets evaluation mode, and runs it on the CPU. [PyTorch saving and loading guide](https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html)
