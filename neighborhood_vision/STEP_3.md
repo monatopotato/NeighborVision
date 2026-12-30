@@ -24,6 +24,8 @@ Try these edits one at a time:
 2. **Give a convolution wider context.** In **Define the U-Net**, change the second convolution inside `double_conv` to `kernel_size=5, padding=2`. Rerun the model cell and then the shape trace. The spatial dimensions should stay the same and the number of weights should increase.
 3. **Compare runs.** Change one setting, keep the data splits and seed fixed, and compare validation target mean IoU, per-class IoU, and epoch time. Look at small signs separately. Rerun **Train and save** for each architecture. Each run saves its own weights and a copy of the model source.
 
+In **Choose decoder upsampling and trace the U-Net**, pick **Transposed convolution** for the baseline or **Guided upsampling** to train both decoder stages with an encoder-guided blend of bilinear and nearest-neighbor interpolation. The guided layers and their weights are part of the U-Net. The notebook saves the selected decoder in the checkpoint so it loads automatically on your PC.
+
 ## Run the notebook on Colab
 
 1. Open [step3_unet_colab.ipynb](step3_unet_colab.ipynb) using **File → Upload notebook**. Under **Runtime → Change runtime type**, choose **T4 GPU** or **TPU**. Choose the same accelerator in Cell 1. T4 uses Colab’s installed CUDA PyTorch. TPU installs matching PyTorch/XLA packages. [Colab runtime availability](https://research.google.com/colaboratory/faq.html) · [PyTorch/XLA 2.9 installation](https://pypi.org/project/torch-xla/2.9.0/)
@@ -40,7 +42,7 @@ Try these edits one at a time:
 
 ## Try Upsample Anything on a T4 GPU
 
-After **Train and save**, enable `run_upsample_anything` in **Compare Upsample Anything**. Start with `validation_frames = 3`. The notebook runs the saved U-Net at half resolution and sends the same six probability maps through bilinear and Upsample Anything. The latter also receives the full-resolution RGB image. The standard full-resolution U-Net is a separate reference. The cell shows the masks and reports wrong pixels, mean IoU, and upsampling time. Per-class results are saved in `upsample-anything-metrics.json` and included in the notebook’s export ZIP. [Upsample Anything paper](https://arxiv.org/abs/2511.16301)
+After **Train and save**, enable `run_upsample_anything` in **Compare Upsample Anything** to turn the official method on. Leave the checkbox off to skip this comparison. The checkbox is independent of the decoder choice. Start with `validation_frames = 3`. The notebook runs the saved U-Net at half resolution and sends the same six probability maps through bilinear and Upsample Anything. The latter also receives the full-resolution RGB image. The standard full-resolution U-Net is a separate reference. The cell shows the masks and reports wrong pixels, mean IoU, and upsampling time. Per-class results are saved in `upsample-anything-metrics.json` and included in the notebook’s export ZIP. [Upsample Anything paper](https://arxiv.org/abs/2511.16301)
 
 The pinned upstream `UPA` function runs a CUDA optimization loop for each image and returns an inference result. This notebook uses it as a validation-time upsampler for the model’s outputs. The trained decoder still uses its original layers, and the webcam remains on the standard preview path. [Pinned upstream implementation](https://github.com/seominseok0429/Upsample-Anything_Pytorch/blob/39251463a8bb352785c063c3c3f941f1dcdf4c51/src/upsample_anything.py)
 

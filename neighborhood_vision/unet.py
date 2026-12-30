@@ -36,6 +36,8 @@ def save_checkpoint(path: Path, model: UNet, epoch: int, val_miou: float) -> Non
         "val_miou": val_miou,
         "state_dict": {name: tensor.detach().cpu() for name, tensor in model.state_dict().items()},
     }
+    if hasattr(model, "upsampling"):
+        checkpoint["upsampling"] = model.upsampling
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(path.suffix + ".tmp")
     torch.save(checkpoint, partial)
@@ -53,6 +55,9 @@ def load_checkpoint(path: Path, device: torch.device | str = "cpu") -> UNet:
         raise ValueError("This checkpoint does not match this U-Net or its CamVid preprocessing")
     if "model_source_digest" in checkpoint and checkpoint["model_source_digest"] != model_source_digest():
         raise ValueError("Use the unet_model.py exported with this checkpoint in neighborhood_vision/")
-    model = unet_model.UNet(base_channels=checkpoint["base_channels"])
+    options = {"base_channels": checkpoint["base_channels"]}
+    if "upsampling" in checkpoint:
+        options["upsampling"] = checkpoint["upsampling"]
+    model = unet_model.UNet(**options)
     model.load_state_dict(checkpoint["state_dict"])
     return model.to(device).eval()

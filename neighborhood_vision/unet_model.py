@@ -1,7 +1,10 @@
 """Editable U-Net layers shared by the notebook and desktop preview."""
 
+from functools import partial
+
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from .camvid import CLASS_NAMES
 
@@ -20,21 +23,42 @@ def double_conv(in_channels: int, out_channels: int) -> nn.Sequential:
     )
 
 
+class GuidedUp(nn.Module):
+    """Use encoder features to learn a blend between two resize methods."""
+
+    def __init__(self, in_channels: int, out_channels: int):
+        super().__init__()
+        self.project = nn.Conv2d(in_channels, out_channels, kernel_size=1)
+        self.gate = nn.Conv2d(out_channels, 1, kernel_size=3, padding=1)
+
+    def forward(self, features: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
+        features = self.project(features)
+        size = skip.shape[-2:]
+        smooth = F.interpolate(features, size=size, mode="bilinear", align_corners=False)
+        sharp = F.interpolate(features, size=size, mode="nearest")
+        weight = torch.sigmoid(self.gate(skip))
+        return smooth + weight * (sharp - smooth)
+
+
 class UNet(nn.Module):
-    def __init__(self, base_channels: int = 16):
+    def __init__(self, base_channels: int = 16, upsampling: str = "transpose"):
         super().__init__()
         if base_channels < 1:
             raise ValueError("base_channels must be positive")
+        if upsampling not in {"transpose", "guided"}:
+            raise ValueError(f"Unknown U-Net upsampling method: {upsampling!r}")
         self.base_channels = base_channels
+        self.upsampling = upsampling
         c = base_channels
         self.encoder1 = double_conv(3, c)
         self.encoder2 = double_conv(c, 2 * c)
         self.pool = nn.MaxPool2d(kernel_size=2, stride=2)
         self.bottleneck = double_conv(2 * c, 4 * c)
 
-        self.up2 = nn.ConvTranspose2d(4 * c, 2 * c, kernel_size=2, stride=2)
+        make_up = GuidedUp if upsampling == "guided" else partial(nn.ConvTranspose2d, kernel_size=2, stride=2)
+        self.up2 = make_up(4 * c, 2 * c)
         self.decoder2 = double_conv(4 * c, 2 * c)
-        self.up1 = nn.ConvTranspose2d(2 * c, c, kernel_size=2, stride=2)
+        self.up1 = make_up(2 * c, c)
         self.decoder1 = double_conv(2 * c, c)
         self.head = nn.Conv2d(c, len(CLASS_NAMES), kernel_size=1)
 
@@ -43,6 +67,8 @@ class UNet(nn.Module):
         skip2 = self.encoder2(self.pool(skip1))
         center = self.bottleneck(self.pool(skip2))
 
-        decoded2 = self.decoder2(torch.cat((self.up2(center), skip2), dim=1))
-        decoded1 = self.decoder1(torch.cat((self.up1(decoded2), skip1), dim=1))
+        up2 = self.up2(center, skip2) if self.upsampling == "guided" else self.up2(center)
+        decoded2 = self.decoder2(torch.cat((up2, skip2), dim=1))
+        up1 = self.up1(decoded2, skip1) if self.upsampling == "guided" else self.up1(decoded2)
+        decoded1 = self.decoder1(torch.cat((up1, skip1), dim=1))
         return self.head(decoded1)
