@@ -77,6 +77,10 @@ The balanced loss uses the training split’s class coverage and caps weights at
 
 The combined objective is `weighted cross-entropy + dice_weight × soft Dice loss`. Dice computes soft overlap using probabilities and averages over the five target classes present in the batch. Both loss terms exclude ignored pixels. During UPA-only training both terms use the encoder’s score grid. Training-loss values across the two objectives have different meanings, so use validation metrics and masks to choose between runs.
 
+## Inspect five test masks
+
+After **Evaluate**, run **Show five example masks**. Each row shows the original frame, ground-truth mask, predicted mask, and incorrect pixels in red. The sign counts above the two masks make it easy to see whether the model predicted any sign pixels. The default selects frames that have labeled signs. Turn off `prefer_frames_with_signs` to see a mixed sample. The gallery uses the same checkpoint and upsampling path as evaluation, and it saves `test-mask-examples.png` in the run’s export ZIP.
+
 ## Load the weights on your PC
 
 Download and extract `camvid-unet-export.zip` from the last notebook cell. Place `camvid-unet.pt` in the local repo’s `artifacts` directory. If you edited the notebook’s model cell, copy the exported `unet_model.py` to `neighborhood_vision/unet_model.py`. The preview checks that the source matches the checkpoint. It builds the model, loads the `state_dict`, sets evaluation mode, and runs it on the CPU. [PyTorch saving and loading guide](https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html)
