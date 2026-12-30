@@ -7,6 +7,7 @@ from time import perf_counter
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset, default_collate
 
 from .camvid import CLASS_NAMES, IGNORE_ID, read_pair
@@ -66,6 +67,13 @@ def get_device(backend: str):
     raise ValueError(f"Unknown device backend {backend!r}")
 
 
+def match_target_size(target: torch.Tensor, size: tuple[int, int]) -> torch.Tensor:
+    """Sample integer class IDs at the score resolution, preserving the ignore ID."""
+    if target.shape[-2:] == size:
+        return target
+    return F.interpolate(target.unsqueeze(1).float(), size=size, mode="nearest-exact").squeeze(1).long()
+
+
 def train_epoch(model, batches, optimizer, device, sync=None) -> float:
     model.train()
     criterion = nn.CrossEntropyLoss(ignore_index=IGNORE_ID, reduction="sum")
@@ -73,9 +81,9 @@ def train_epoch(model, batches, optimizer, device, sync=None) -> float:
     pixel_total = torch.zeros((), device=device)
     for images, labels in batches:
         images = images.to(device)
-        labels = labels.to(device)
         optimizer.zero_grad(set_to_none=True)
         logits = model(images)
+        labels = match_target_size(labels, logits.shape[-2:]).to(device)
         valid_pixels = (labels != IGNORE_ID).sum()
         loss_sum = criterion(logits, labels)
         loss = loss_sum / valid_pixels.clamp_min(1)
@@ -103,7 +111,7 @@ def evaluate(model, batches, device) -> torch.Tensor:
     confusion = torch.zeros((count, count), dtype=torch.int64)
     for images, target in batches:
         prediction = model(images.to(device)).argmax(dim=1).cpu()
-        confusion += pixel_confusion(prediction, target)
+        confusion += pixel_confusion(prediction, match_target_size(target, prediction.shape[-2:]))
     return confusion
 
 

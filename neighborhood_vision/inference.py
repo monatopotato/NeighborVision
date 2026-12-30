@@ -15,6 +15,8 @@ class Segmenter:
         self.class_id = CLASS_NAMES.index(class_name)
         self.class_name = class_name
         self.model = load_checkpoint(checkpoint)
+        if getattr(self.model, "upsampling", None) == "upa":
+            raise ValueError("This checkpoint uses official Upsample Anything. Evaluate it in the Colab T4 notebook.")
 
     @torch.inference_mode()
     def __call__(self, frame: np.ndarray) -> np.ndarray:

@@ -1,6 +1,9 @@
 """Compare a guided upsampler and bilinear interpolation on the same predictions."""
 
+from pathlib import Path
+from runpy import run_path
 from time import perf_counter
+from urllib.request import urlretrieve
 
 import numpy as np
 import torch
@@ -8,6 +11,56 @@ from torch.nn import functional as F
 
 from .camvid import CLASS_NAMES, IGNORE_ID, contact_row
 from .train_unet import pixel_confusion, pixel_error_counts, summarize
+
+
+UPA_REVISION = "39251463a8bb352785c063c3c3f941f1dcdf4c51"
+
+
+def load_official_upa(directory: Path):
+    upstream = directory / f"upsample_anything_{UPA_REVISION}.py"
+    if not upstream.exists():
+        partial = upstream.with_suffix(".py.part")
+        url = f"https://raw.githubusercontent.com/seominseok0429/Upsample-Anything_Pytorch/{UPA_REVISION}/src/upsample_anything.py"
+        urlretrieve(url, partial)
+        partial.replace(upstream)
+    return run_path(str(upstream))["UPA"]
+
+
+def upa_prediction(rgb: np.ndarray, probabilities: torch.Tensor, upsample) -> torch.Tensor:
+    height, width = rgb.shape[:2]
+    low_height, low_width = probabilities.shape[-2:]
+    scale, remainder = divmod(height, low_height)
+    if scale < 2 or remainder or scale * low_width != width:
+        raise ValueError("UPA requires the RGB guide to be an integer multiple of the score map on both axes")
+    # The official operator optimizes a separate kernel while the U-Net weights stay frozen.
+    with torch.enable_grad():
+        output = upsample(rgb, probabilities)
+    if output.shape != (*probabilities.shape[:2], height, width) or not torch.isfinite(output).all():
+        raise RuntimeError("Upsample Anything returned invalid probabilities")
+    return output.argmax(dim=1)[0].cpu()
+
+
+def evaluate_upa(model, examples, device, upsample) -> tuple[torch.Tensor, np.ndarray]:
+    """Score an encoder-only checkpoint using official UPA as the sole upsampler."""
+    model.eval()
+    count = len(CLASS_NAMES)
+    confusion = torch.zeros((count, count), dtype=torch.int64)
+    sample = None
+    for image, labels in examples:
+        rgb = (image.permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)
+        with torch.no_grad():
+            probabilities = model(image.unsqueeze(0).to(device)).softmax(dim=1)
+        prediction = upa_prediction(rgb, probabilities, upsample)
+        confusion += pixel_confusion(prediction, labels)
+        if sample is None:
+            masked = prediction.masked_fill(labels == IGNORE_ID, IGNORE_ID)
+            sample = np.vstack([
+                contact_row(rgb, labels.numpy(), "Ground truth"),
+                contact_row(rgb, masked.numpy(), "Official UPA only"),
+            ])
+    if sample is None:
+        raise ValueError("Select at least one frame")
+    return confusion, sample
 
 
 def compare_upsampling(model, examples, device, guided_upsample) -> tuple[dict, np.ndarray]:
@@ -42,16 +95,12 @@ def compare_upsampling(model, examples, device, guided_upsample) -> tuple[dict, 
         synchronize()
         seconds["bilinear"] += perf_counter() - started
 
-        # The upstream implementation optimizes its own parameters using the RGB guide.
         started = perf_counter()
-        with torch.enable_grad():
-            guided = guided_upsample(rgb, probabilities)
+        guided_prediction = upa_prediction(rgb, probabilities, guided_upsample)
         synchronize()
         seconds["upsample_anything"] += perf_counter() - started
-        if guided.shape != bilinear.shape or not torch.isfinite(guided).all():
-            raise RuntimeError("Upsample Anything returned invalid probabilities for a validation frame")
 
-        predictions = (full_prediction, bilinear.argmax(dim=1)[0].cpu(), guided.argmax(dim=1)[0].cpu())
+        predictions = (full_prediction, bilinear.argmax(dim=1)[0].cpu(), guided_prediction)
         for name, prediction in zip(names, predictions):
             matrices[name] += pixel_confusion(prediction, labels)
 

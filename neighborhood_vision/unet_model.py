@@ -45,7 +45,7 @@ class UNet(nn.Module):
         super().__init__()
         if base_channels < 1:
             raise ValueError("base_channels must be positive")
-        if upsampling not in {"transpose", "guided"}:
+        if upsampling not in {"transpose", "guided", "upa"}:
             raise ValueError(f"Unknown U-Net upsampling method: {upsampling!r}")
         self.base_channels = base_channels
         self.upsampling = upsampling
@@ -54,6 +54,10 @@ class UNet(nn.Module):
         self.encoder2 = double_conv(c, 2 * c)
         self.pool = nn.MaxPool2d(kernel_size=2, stride=2)
         self.bottleneck = double_conv(2 * c, 4 * c)
+
+        if upsampling == "upa":
+            self.head = nn.Conv2d(4 * c, len(CLASS_NAMES), kernel_size=1)
+            return
 
         make_up = GuidedUp if upsampling == "guided" else partial(nn.ConvTranspose2d, kernel_size=2, stride=2)
         self.up2 = make_up(4 * c, 2 * c)
@@ -66,6 +70,8 @@ class UNet(nn.Module):
         skip1 = self.encoder1(image)
         skip2 = self.encoder2(self.pool(skip1))
         center = self.bottleneck(self.pool(skip2))
+        if self.upsampling == "upa":
+            return self.head(center)
 
         up2 = self.up2(center, skip2) if self.upsampling == "guided" else self.up2(center)
         decoded2 = self.decoder2(torch.cat((up2, skip2), dim=1))
