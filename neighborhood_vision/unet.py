@@ -38,6 +38,8 @@ def save_checkpoint(path: Path, model: UNet, epoch: int, val_miou: float) -> Non
     }
     if hasattr(model, "upsampling"):
         checkpoint["upsampling"] = model.upsampling
+    if getattr(model, "upsampling", None) == "upa" and hasattr(model, "upa_stride"):
+        checkpoint["upa_stride"] = model.upa_stride
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(path.suffix + ".tmp")
     torch.save(checkpoint, partial)
@@ -58,6 +60,8 @@ def load_checkpoint(path: Path, device: torch.device | str = "cpu") -> UNet:
     options = {"base_channels": checkpoint["base_channels"]}
     if "upsampling" in checkpoint:
         options["upsampling"] = checkpoint["upsampling"]
+    if "upa_stride" in checkpoint:
+        options["upa_stride"] = checkpoint["upa_stride"]
     model = unet_model.UNet(**options)
     model.load_state_dict(checkpoint["state_dict"])
     return model.to(device).eval()

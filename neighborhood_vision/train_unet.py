@@ -74,26 +74,31 @@ def match_target_size(target: torch.Tensor, size: tuple[int, int]) -> torch.Tens
     return F.interpolate(target.unsqueeze(1).float(), size=size, mode="nearest-exact").squeeze(1).long()
 
 
-def train_epoch(model, batches, optimizer, device, sync=None) -> float:
+def train_epoch(model, batches, optimizer, device, sync=None, *, class_weights=None) -> float:
     model.train()
-    criterion = nn.CrossEntropyLoss(ignore_index=IGNORE_ID, reduction="sum")
+    weights = class_weights.to(device) if class_weights is not None else None
+    criterion = nn.CrossEntropyLoss(weight=weights, ignore_index=IGNORE_ID, reduction="sum")
     loss_total = torch.zeros((), device=device)
-    pixel_total = torch.zeros((), device=device)
+    weight_total = torch.zeros((), device=device)
     for images, labels in batches:
         images = images.to(device)
         optimizer.zero_grad(set_to_none=True)
         logits = model(images)
         labels = match_target_size(labels, logits.shape[-2:]).to(device)
-        valid_pixels = (labels != IGNORE_ID).sum()
+        valid = labels != IGNORE_ID
+        if weights is None:
+            normalizer = valid.sum()
+        else:
+            normalizer = (weights[labels.masked_fill(~valid, 0)] * valid).sum()
         loss_sum = criterion(logits, labels)
-        loss = loss_sum / valid_pixels.clamp_min(1)
+        loss = loss_sum / normalizer.clamp_min(1)
         loss.backward()
         optimizer.step()
         loss_total += loss_sum.detach()
-        pixel_total += valid_pixels
+        weight_total += normalizer
         if sync is not None:
             sync()
-    return (loss_total / pixel_total.clamp_min(1)).item()
+    return (loss_total / weight_total.clamp_min(1)).item()
 
 
 def pixel_confusion(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
@@ -151,12 +156,29 @@ def summarize(confusion: torch.Tensor) -> dict:
     return {"target_miou": sum(targets) / len(targets), "per_class_iou": per_class}
 
 
-def majority_baseline(confusion: torch.Tensor, coverage: Path) -> dict:
+def training_pixel_counts(coverage: Path) -> dict[int, int]:
     with coverage.open(encoding="utf-8", newline="") as handle:
-        counts = {
+        return {
             int(row["class_id"]): int(row["pixels"])
             for row in csv.DictReader(handle) if row["split"] == "train" and int(row["class_id"]) != IGNORE_ID
         }
+
+
+def balanced_class_weights(coverage: Path) -> torch.Tensor:
+    """Give rare classes more influence using only the training pixel counts."""
+    counts = training_pixel_counts(coverage)
+    most_common = max(counts.values(), default=0)
+    if most_common == 0:
+        raise ValueError("The coverage report contains no labeled training pixels")
+    weights = []
+    for class_id in range(len(CLASS_NAMES)):
+        count = counts.get(class_id, 0)
+        weights.append(min(4.0, (most_common / count) ** 0.5) if count else 1.0)
+    return torch.tensor(weights, dtype=torch.float32)
+
+
+def majority_baseline(confusion: torch.Tensor, coverage: Path) -> dict:
+    counts = training_pixel_counts(coverage)
     majority_id = max(counts, key=counts.__getitem__)
     baseline = torch.zeros_like(confusion)
     baseline[:, majority_id] = confusion.sum(dim=1)
@@ -165,7 +187,7 @@ def majority_baseline(confusion: torch.Tensor, coverage: Path) -> dict:
 
 def fit(
     model: UNet, train_batches: DataLoader, val_batches: DataLoader, checkpoint: Path,
-    device: torch.device, *, epochs: int, learning_rate: float, sync=None, on_epoch_end=None,
+    device: torch.device, *, epochs: int, learning_rate: float, sync=None, on_epoch_end=None, class_weights=None,
 ) -> list[dict]:
     if epochs < 1 or learning_rate <= 0:
         raise ValueError("Use at least one epoch and a positive learning rate")
@@ -174,7 +196,7 @@ def fit(
     history = []
     for epoch in range(1, epochs + 1):
         started = perf_counter()
-        loss = train_epoch(model, train_batches, optimizer, device, sync)
+        loss = train_epoch(model, train_batches, optimizer, device, sync, class_weights=class_weights)
         val = summarize(evaluate(model, val_batches, device))
         elapsed = perf_counter() - started
         history.append({"epoch": epoch, "loss": loss, "seconds": elapsed, "validation": val})

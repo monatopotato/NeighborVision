@@ -12,12 +12,12 @@ from .camvid import CLASS_NAMES
 ARCHITECTURE = "small-unet-v1"
 
 
-def double_conv(in_channels: int, out_channels: int) -> nn.Sequential:
+def double_conv(in_channels: int, out_channels: int, *, dilation: int = 1) -> nn.Sequential:
     return nn.Sequential(
-        nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1, bias=False),
+        nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=dilation, dilation=dilation, bias=False),
         nn.BatchNorm2d(out_channels),
         nn.ReLU(),
-        nn.Conv2d(out_channels, out_channels, kernel_size=3, padding=1, bias=False),
+        nn.Conv2d(out_channels, out_channels, kernel_size=3, padding=dilation, dilation=dilation, bias=False),
         nn.BatchNorm2d(out_channels),
         nn.ReLU(),
     )
@@ -41,19 +41,23 @@ class GuidedUp(nn.Module):
 
 
 class UNet(nn.Module):
-    def __init__(self, base_channels: int = 16, upsampling: str = "transpose"):
+    def __init__(self, base_channels: int = 16, upsampling: str = "transpose", upa_stride: int = 4):
         super().__init__()
         if base_channels < 1:
             raise ValueError("base_channels must be positive")
         if upsampling not in {"transpose", "guided", "upa"}:
             raise ValueError(f"Unknown U-Net upsampling method: {upsampling!r}")
+        if upa_stride not in {2, 4}:
+            raise ValueError("UPA score stride must be 2 or 4")
         self.base_channels = base_channels
         self.upsampling = upsampling
+        self.upa_stride = upa_stride
         c = base_channels
         self.encoder1 = double_conv(3, c)
         self.encoder2 = double_conv(c, 2 * c)
         self.pool = nn.MaxPool2d(kernel_size=2, stride=2)
-        self.bottleneck = double_conv(2 * c, 4 * c)
+        dilation = 2 if upsampling == "upa" and upa_stride == 2 else 1
+        self.bottleneck = double_conv(2 * c, 4 * c, dilation=dilation)
 
         if upsampling == "upa":
             self.head = nn.Conv2d(4 * c, len(CLASS_NAMES), kernel_size=1)
@@ -69,7 +73,8 @@ class UNet(nn.Module):
     def forward(self, image: torch.Tensor) -> torch.Tensor:
         skip1 = self.encoder1(image)
         skip2 = self.encoder2(self.pool(skip1))
-        center = self.bottleneck(self.pool(skip2))
+        center_input = skip2 if self.upsampling == "upa" and self.upa_stride == 2 else self.pool(skip2)
+        center = self.bottleneck(center_input)
         if self.upsampling == "upa":
             return self.head(center)
 

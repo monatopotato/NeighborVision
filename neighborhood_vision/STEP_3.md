@@ -21,10 +21,10 @@ A `Conv2d` learns filters. `padding=1` on a `3×3` stride-1 convolution preserve
 Try these edits one at a time:
 
 1. **Make it narrower.** In the notebook’s shape trace, change `base_channels` from `16` to `8`. Predict the new concatenation widths and verify that the output still has six class channels.
-2. **Give a convolution wider context.** In **Define the U-Net**, change the second convolution inside `double_conv` to `kernel_size=5, padding=2`. Rerun the model cell and then the shape trace. The spatial dimensions should stay the same and the number of weights should increase.
+2. **Give a convolution wider context.** In **Define the U-Net**, change the second convolution inside `double_conv` to `kernel_size=5, padding=2 * dilation`. Rerun the model cell and then the shape trace. The spatial dimensions should stay the same and the number of weights should increase.
 3. **Compare runs.** Change one setting, keep the data splits and seed fixed, and compare validation target mean IoU, per-class IoU, and epoch time. Look at small signs separately. Rerun **Train and save** for each architecture. Each run saves its own weights and a copy of the model source.
 
-In **Choose a model path and trace its layers**, pick **Standard U-Net** for the baseline or **Official UPA only** on the T4. The UPA path ends at the bottleneck with a six-class head and has no decoder or trainable upsampling layers. At `192×256` input it learns scores at `48×64`. Cross-entropy uses labels sampled on that grid, so the training plots are low-resolution metrics. For full-resolution evaluation, the official UPA method upsamples those scores using the original RGB frame.
+In **Choose a model path and trace its layers**, pick **Standard U-Net** for the baseline or **Official UPA only** on the T4. Both UPA score grids end at the bottleneck with a six-class head and have no decoder or trainable upsampling layers. At `192×256` input, **Half resolution** produces `96×128` scores by skipping the second pool and using dilated bottleneck convolutions. **Quarter resolution** produces `48×64` scores. Cross-entropy uses labels sampled on the chosen grid. For full-resolution evaluation, official UPA upsamples those scores using the original RGB frame.
 
 ## Run the notebook on Colab
 
@@ -45,6 +45,18 @@ In **Choose a model path and trace its layers**, pick **Standard U-Net** for the
 After **Train and save**, enable `run_upsample_anything` in **Preview official Upsample Anything** and start with `validation_frames = 3`. For **Official UPA only**, the preview compares the upsampled prediction with ground truth. For **Standard U-Net**, it compares bilinear and UPA using half-resolution predictions, with the normal full-resolution model as a reference. Both show masks and report wrong pixels and mean IoU. [Upsample Anything paper](https://arxiv.org/abs/2511.16301)
 
 The pinned upstream `UPA` function runs a CUDA optimization loop for each image. For the UPA-only checkpoint, **Evaluate** uses it as the sole upsampler over the held-out test split. Use a standard checkpoint for the Windows webcam preview. [Pinned upstream implementation](https://github.com/seominseok0429/Upsample-Anything_Pytorch/blob/39251463a8bb352785c063c3c3f941f1dcdf4c51/src/upsample_anything.py)
+
+## Compare improvements one at a time
+
+| Run | UPA score grid | Training loss | What it tests |
+| --- | --- | --- | --- |
+| A | Quarter resolution | Cross-entropy | Original UPA-only configuration |
+| B | Half resolution | Cross-entropy | Whether a denser score grid preserves small objects |
+| C | Half resolution | Class-balanced cross-entropy | Whether weighting rare classes reduces their errors |
+
+Keep the seed, learning rate, batch size, and epoch count fixed. For each run, use **Preview official Upsample Anything** with the same validation frame count. Use three frames for a smoke check, then increase the count for comparisons. Compare full-resolution validation mean IoU, sign IoU, and wrong-pixel counts. Compare epoch times too, since the half-resolution path computes four times as many bottleneck positions. Run the held-out test after choosing your settings.
+
+The balanced loss uses the training split’s class coverage and caps weights at 4×. Inspect signs for both missed detections and false positives. If signs remain the weakest class, inspect their masks and image resolution before changing model depth. If you try another kernel size, keep the score grid and loss fixed and check the shapes before training.
 
 ## Load the weights on your PC
 
