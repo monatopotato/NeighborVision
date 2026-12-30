@@ -77,6 +77,12 @@ The balanced loss uses the training split’s class coverage and caps weights at
 
 The combined objective is `weighted cross-entropy + dice_weight × soft Dice loss`. Dice computes soft overlap using probabilities and averages over the five target classes present in the batch. Both loss terms exclude ignored pixels. During UPA-only training both terms use the encoder’s score grid. Training-loss values across the two objectives have different meanings, so use validation metrics and masks to choose between runs.
 
+## Make masks less speckled
+
+In **Train and save**, compare `smoothness_weight = 0.0` with `0.1` while keeping your current loss, score grid, and other settings fixed. The added term measures the difference between the class probabilities of each horizontal and vertical pixel pair that shares a ground-truth label. It skips ignored pixels and pairs across labeled class boundaries. During UPA-only training, it works on the encoder’s score grid, before official UPA.
+
+Compare the masks on the same validation frames and check sign IoU so smoother large regions do not hide lost small objects. If the larger weight erases detail, try `0.05`. The term encourages local consistency and allows multiple separate regions of the same class.
+
 ## Inspect five test masks
 
 After **Evaluate**, run **Show five example masks**. Each row shows the original frame, ground-truth mask, predicted mask, and incorrect pixels in red. The sign counts above the two masks make it easy to see whether the model predicted any sign pixels. The default selects frames that have labeled signs. Turn off `prefer_frames_with_signs` to see a mixed sample. The gallery uses the same checkpoint and upsampling path as evaluation, and it saves `test-mask-examples.png` in the run’s export ZIP.

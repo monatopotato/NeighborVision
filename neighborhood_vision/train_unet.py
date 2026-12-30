@@ -90,7 +90,22 @@ def soft_dice_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
     return ((1 - dice) * present).sum() / present.sum().clamp_min(1)
 
 
-def train_epoch(model, batches, optimizer, device, sync=None, *, class_weights=None, dice_weight=0.0) -> float:
+def neighbor_consistency_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    """Penalize disagreement between adjacent pixels within the same labeled region."""
+    probabilities = logits.float().softmax(dim=1)
+    left, right = labels[..., :-1], labels[..., 1:]
+    top, bottom = labels[:, :-1, :], labels[:, 1:, :]
+    horizontal = (left == right) & (left != IGNORE_ID)
+    vertical = (top == bottom) & (top != IGNORE_ID)
+    horizontal_delta = (probabilities[..., 1:] - probabilities[..., :-1]).abs().sum(dim=1)
+    vertical_delta = (probabilities[:, :, 1:, :] - probabilities[:, :, :-1, :]).abs().sum(dim=1)
+    distance = (horizontal_delta * horizontal).sum() + (vertical_delta * vertical).sum()
+    return 0.5 * distance / (horizontal.sum() + vertical.sum()).clamp_min(1)
+
+
+def train_epoch(
+    model, batches, optimizer, device, sync=None, *, class_weights=None, dice_weight=0.0, smoothness_weight=0.0,
+) -> float:
     model.train()
     weights = class_weights.to(device) if class_weights is not None else None
     criterion = nn.CrossEntropyLoss(weight=weights, ignore_index=IGNORE_ID, reduction="sum")
@@ -112,6 +127,10 @@ def train_epoch(model, batches, optimizer, device, sync=None, *, class_weights=N
             dice = dice_weight * soft_dice_loss(logits, labels)
             loss = loss + dice
             loss_sum = loss_sum + dice * normalizer
+        if smoothness_weight:
+            smoothness = smoothness_weight * neighbor_consistency_loss(logits, labels)
+            loss = loss + smoothness
+            loss_sum = loss_sum + smoothness * normalizer
         loss.backward()
         optimizer.step()
         loss_total += loss_sum.detach()
@@ -208,19 +227,21 @@ def majority_baseline(confusion: torch.Tensor, coverage: Path) -> dict:
 def fit(
     model: UNet, train_batches: DataLoader, val_batches: DataLoader, checkpoint: Path,
     device: torch.device, *, epochs: int, learning_rate: float, sync=None, on_epoch_end=None, class_weights=None,
-    dice_weight: float = 0.0,
+    dice_weight: float = 0.0, smoothness_weight: float = 0.0,
 ) -> list[dict]:
     if epochs < 1 or learning_rate <= 0:
         raise ValueError("Use at least one epoch and a positive learning rate")
     if not isfinite(dice_weight) or dice_weight < 0:
         raise ValueError("The Dice weight must be finite and nonnegative")
+    if not isfinite(smoothness_weight) or smoothness_weight < 0:
+        raise ValueError("The smoothness weight must be finite and nonnegative")
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
     best_miou = -1.0
     history = []
     for epoch in range(1, epochs + 1):
         started = perf_counter()
         loss = train_epoch(model, train_batches, optimizer, device, sync,
-                           class_weights=class_weights, dice_weight=dice_weight)
+                           class_weights=class_weights, dice_weight=dice_weight, smoothness_weight=smoothness_weight)
         val = summarize(evaluate(model, val_batches, device))
         elapsed = perf_counter() - started
         history.append({"epoch": epoch, "loss": loss, "seconds": elapsed, "validation": val})
