@@ -102,6 +102,29 @@ def evaluate(model, batches, device) -> torch.Tensor:
     return confusion
 
 
+def pixel_error_counts(confusion: torch.Tensor) -> dict:
+    """Count errors overall and by ground-truth class, excluding ignored pixels."""
+    true_counts = confusion.sum(dim=1).tolist()
+    correct_counts = confusion.diag().tolist()
+
+    def counts(total: int, correct: int) -> dict:
+        wrong = total - correct
+        return {
+            "total_pixels": total,
+            "correct_pixels": correct,
+            "wrong_pixels": wrong,
+            "error_rate": wrong / total if total else None,
+        }
+
+    return {
+        **counts(sum(true_counts), sum(correct_counts)),
+        "by_true_class": {
+            name: counts(total, correct)
+            for name, total, correct in zip(CLASS_NAMES, true_counts, correct_counts)
+        },
+    }
+
+
 def summarize(confusion: torch.Tensor) -> dict:
     intersection = confusion.diag()
     union = confusion.sum(0) + confusion.sum(1) - intersection
