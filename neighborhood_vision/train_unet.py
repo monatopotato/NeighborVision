@@ -1,0 +1,152 @@
+"""CamVid batches, training, and evaluation shared by Colab and local checks."""
+
+import csv
+from functools import partial
+from pathlib import Path
+from time import perf_counter
+
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, Dataset, default_collate
+
+from .camvid import CLASS_NAMES, IGNORE_ID, read_pair
+from .unet import UNet, image_tensor, save_checkpoint
+
+
+class CamVidDataset(Dataset):
+    def __init__(self, manifest: Path, images: Path, masks: Path, *, augment: bool = False):
+        with manifest.open(encoding="utf-8", newline="") as handle:
+            self.rows = list(csv.DictReader(handle))
+        self.images = images
+        self.masks = masks
+        self.augment = augment
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
+        row = self.rows[index]
+        flip = self.augment and bool(torch.rand(()) < 0.5)
+        rgb, ids, _ = read_pair(self.images / row["image"], self.masks / row["mask"], flip=flip)
+        return image_tensor(rgb), torch.from_numpy(ids).long()
+
+
+def pad_eval_batch(samples, batch_size: int):
+    """Preserve one batch shape for XLA and ignore all pixels in dummy samples."""
+    image, target = samples[0]
+    padding = (torch.zeros_like(image), torch.full_like(target, IGNORE_ID))
+    return default_collate(samples + [padding] * (batch_size - len(samples)))
+
+
+def make_loader(dataset: Dataset, batch_size: int, *, training: bool, workers: int = 0) -> DataLoader:
+    if batch_size < 1 or len(dataset) < (batch_size if training else 1):
+        raise ValueError("The dataset must contain at least one full training batch or one evaluation frame")
+    return DataLoader(
+        dataset, batch_size=batch_size, shuffle=training, drop_last=training,
+        num_workers=workers, persistent_workers=workers > 0,
+        collate_fn=None if training else partial(pad_eval_batch, batch_size=batch_size),
+    )
+
+
+def get_device(backend: str):
+    if backend == "tpu":
+        import torch_xla
+        import torch_xla.runtime as xr
+
+        device = torch_xla.device()
+        if xr.device_type() != "TPU":
+            raise RuntimeError(f"Expected a TPU, but PJRT selected {xr.device_type()}")
+        return device, torch_xla.sync
+    if backend == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA is unavailable. In Colab, select Runtime → Change runtime type → T4 GPU.")
+        return torch.device("cuda:0"), None
+    if backend == "cpu":
+        return torch.device("cpu"), None
+    raise ValueError(f"Unknown device backend {backend!r}")
+
+
+def train_epoch(model, batches, optimizer, device, sync=None) -> float:
+    model.train()
+    criterion = nn.CrossEntropyLoss(ignore_index=IGNORE_ID, reduction="sum")
+    loss_total = torch.zeros((), device=device)
+    pixel_total = torch.zeros((), device=device)
+    for images, labels in batches:
+        images = images.to(device)
+        labels = labels.to(device)
+        optimizer.zero_grad(set_to_none=True)
+        logits = model(images)
+        valid_pixels = (labels != IGNORE_ID).sum()
+        loss_sum = criterion(logits, labels)
+        loss = loss_sum / valid_pixels.clamp_min(1)
+        loss.backward()
+        optimizer.step()
+        loss_total += loss_sum.detach()
+        pixel_total += valid_pixels
+        if sync is not None:
+            sync()
+    return (loss_total / pixel_total.clamp_min(1)).item()
+
+
+@torch.no_grad()
+def evaluate(model, batches, device) -> torch.Tensor:
+    """Rows are ground-truth classes and columns are predicted classes."""
+    model.eval()
+    count = len(CLASS_NAMES)
+    confusion = torch.zeros((count, count), dtype=torch.int64)
+    for images, target in batches:
+        prediction = model(images.to(device)).argmax(dim=1).cpu()
+        valid = target != IGNORE_ID
+        pairs = count * target[valid] + prediction[valid]
+        confusion += torch.bincount(pairs, minlength=count * count).reshape(count, count)
+    return confusion
+
+
+def summarize(confusion: torch.Tensor) -> dict:
+    intersection = confusion.diag()
+    union = confusion.sum(0) + confusion.sum(1) - intersection
+    per_class = {
+        name: float(intersection[index] / union[index]) if union[index] else None
+        for index, name in enumerate(CLASS_NAMES)
+    }
+    targets = [per_class[name] for name in CLASS_NAMES[1:] if per_class[name] is not None]
+    if not targets:
+        raise ValueError("No target-class pixels were evaluated")
+    return {"target_miou": sum(targets) / len(targets), "per_class_iou": per_class}
+
+
+def majority_baseline(confusion: torch.Tensor, coverage: Path) -> dict:
+    with coverage.open(encoding="utf-8", newline="") as handle:
+        counts = {
+            int(row["class_id"]): int(row["pixels"])
+            for row in csv.DictReader(handle) if row["split"] == "train" and int(row["class_id"]) != IGNORE_ID
+        }
+    majority_id = max(counts, key=counts.__getitem__)
+    baseline = torch.zeros_like(confusion)
+    baseline[:, majority_id] = confusion.sum(dim=1)
+    return {"class": CLASS_NAMES[majority_id], **summarize(baseline)}
+
+
+def fit(
+    model: UNet, train_batches: DataLoader, val_batches: DataLoader, checkpoint: Path,
+    device: torch.device, *, epochs: int, learning_rate: float, sync=None, on_epoch_end=None,
+) -> list[dict]:
+    if epochs < 1 or learning_rate <= 0:
+        raise ValueError("Use at least one epoch and a positive learning rate")
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
+    best_miou = -1.0
+    history = []
+    for epoch in range(1, epochs + 1):
+        started = perf_counter()
+        loss = train_epoch(model, train_batches, optimizer, device, sync)
+        val = summarize(evaluate(model, val_batches, device))
+        elapsed = perf_counter() - started
+        history.append({"epoch": epoch, "loss": loss, "seconds": elapsed, "validation": val})
+        miou = val["target_miou"]
+        print(f"Epoch {epoch:02d} | loss {loss:.4f} | validation target mIoU {miou:.1%} | {elapsed:.1f}s", flush=True)
+        if miou > best_miou:
+            best_miou = miou
+            save_checkpoint(checkpoint, model, epoch, miou)
+        if on_epoch_end is not None:
+            on_epoch_end(history)
+    return history
