@@ -42,6 +42,8 @@ def save_checkpoint(path: Path, model: UNet, epoch: int, val_miou: float) -> Non
         checkpoint["upa_stride"] = model.upa_stride
     if hasattr(model, "bottleneck_blocks"):
         checkpoint["bottleneck_blocks"] = model.bottleneck_blocks
+    if getattr(model, "upa_skip_connections", False):
+        checkpoint["upa_skip_connections"] = True
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(path.suffix + ".tmp")
     torch.save(checkpoint, partial)
@@ -60,12 +62,9 @@ def load_checkpoint(path: Path, device: torch.device | str = "cpu") -> UNet:
     if "model_source_digest" in checkpoint and checkpoint["model_source_digest"] != model_source_digest():
         raise ValueError("Use the unet_model.py exported with this checkpoint in neighborhood_vision/")
     options = {"base_channels": checkpoint["base_channels"]}
-    if "upsampling" in checkpoint:
-        options["upsampling"] = checkpoint["upsampling"]
-    if "upa_stride" in checkpoint:
-        options["upa_stride"] = checkpoint["upa_stride"]
-    if "bottleneck_blocks" in checkpoint:
-        options["bottleneck_blocks"] = checkpoint["bottleneck_blocks"]
+    for name in ("upsampling", "upa_stride", "bottleneck_blocks", "upa_skip_connections"):
+        if name in checkpoint:
+            options[name] = checkpoint[name]
     model = unet_model.UNet(**options)
     model.load_state_dict(checkpoint["state_dict"])
     return model.to(device).eval()

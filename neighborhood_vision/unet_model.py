@@ -57,10 +57,27 @@ class GuidedUp(nn.Module):
         return smooth + weight * (sharp - smooth)
 
 
+class UPASkip(nn.Module):
+    """Pack encoder features onto the score grid while retaining positions within each tile."""
+
+    def __init__(self, in_channels: int, out_channels: int, factor: int):
+        super().__init__()
+        self.factor = factor
+        self.project = nn.Conv2d(in_channels * factor ** 2, out_channels, kernel_size=1, bias=False)
+
+    def forward(self, features: torch.Tensor, score_size: tuple[int, int]) -> torch.Tensor:
+        height, width = (size * self.factor for size in score_size)
+        if features.shape[-2] < height or features.shape[-1] < width:
+            raise ValueError("The encoder skip grid is too small to pack onto the UPA score grid. Check pooling.")
+        # Pooling discards any trailing partial tile when the input size is odd.
+        packed = F.pixel_unshuffle(features[..., :height, :width], self.factor)
+        return self.project(packed)
+
+
 class UNet(nn.Module):
     def __init__(
         self, base_channels: int = 16, upsampling: str = "transpose", upa_stride: int = 4,
-        bottleneck_blocks: int = 0,
+        bottleneck_blocks: int = 0, upa_skip_connections: bool = False,
     ):
         super().__init__()
         if base_channels < 1:
@@ -75,6 +92,7 @@ class UNet(nn.Module):
         self.upsampling = upsampling
         self.upa_stride = upa_stride
         self.bottleneck_blocks = bottleneck_blocks
+        self.upa_skip_connections = upsampling == "upa" and upa_skip_connections
         c = base_channels
         self.encoder1 = double_conv(3, c)
         self.encoder2 = double_conv(c, 2 * c)
@@ -86,7 +104,12 @@ class UNet(nn.Module):
         ))
 
         if upsampling == "upa":
-            self.head = nn.Conv2d(4 * c, len(CLASS_NAMES), kernel_size=1)
+            head_channels = 4 * c
+            if self.upa_skip_connections:
+                self.upa_skip1 = UPASkip(c, c, factor=upa_stride)
+                self.upa_skip2 = UPASkip(2 * c, c, factor=upa_stride // 2)
+                head_channels += 2 * c
+            self.head = nn.Conv2d(head_channels, len(CLASS_NAMES), kernel_size=1)
             return
 
         make_up = GuidedUp if upsampling == "guided" else partial(nn.ConvTranspose2d, kernel_size=2, stride=2)
@@ -102,6 +125,9 @@ class UNet(nn.Module):
         center_input = skip2 if self.upsampling == "upa" and self.upa_stride == 2 else self.pool(skip2)
         center = self.bottleneck_residuals(self.bottleneck(center_input))
         if self.upsampling == "upa":
+            if self.upa_skip_connections:
+                size = center.shape[-2:]
+                center = torch.cat((center, self.upa_skip1(skip1, size), self.upa_skip2(skip2, size)), dim=1)
             return self.head(center)
 
         up2 = self.up2(center, skip2) if self.upsampling == "guided" else self.up2(center)

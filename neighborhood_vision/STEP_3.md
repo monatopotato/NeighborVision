@@ -26,6 +26,8 @@ Try these edits one at a time:
 
 In **Choose a model path and trace its layers**, pick **Standard U-Net** for the baseline or **Official UPA only** on the T4. Both UPA score grids end at the bottleneck with a six-class head and have no decoder or trainable upsampling layers. At `192×256` input, **Half resolution** produces `96×128` scores by skipping the second pool and using dilated bottleneck convolutions. **Quarter resolution** produces `48×64` scores. Cross-entropy uses labels sampled on the chosen grid. For full-resolution evaluation, official UPA upsamples those scores using the original RGB frame.
 
+With **Official UPA only**, check `upa_skip_connections` to pass earlier encoder features to the class head. The first skip packs `4×4` tiles into separate channels at quarter resolution, or `2×2` tiles at half resolution. The second skip packs `2×2` tiles or keeps its existing half-resolution grid. Each tile preserves the positions of its contents within the channel layout. The `1×1` projections learn which of those details to keep, and the head receives them alongside the bottleneck features. Official UPA is the only step that enlarges these predictions. Uncheck the setting to run the UPA baseline. Train a fresh checkpoint for each setting.
+
 Use `base_channels` to control width and `bottleneck_blocks` to control depth. At width `32`, the encoder and bottleneck use 32, 64, and 128 channels. Each residual block applies two `3×3` convolutions at the bottleneck and adds their output back to the input features. The extra blocks keep the score grid and output class count unchanged. The trace prints the parameter count, and each checkpoint stores both settings.
 
 | Model path | Width 16, 0 blocks | Width 32, 3 blocks |
@@ -33,7 +35,7 @@ Use `base_channels` to control width and `bottleneck_blocks` to control depth. A
 | Standard U-Net | 117,446 | 1,353,606 |
 | Official UPA only | 72,694 | 1,174,502 |
 
-The official UPA row counts the segmentation model’s trainable parameters. The upstream UPA kernels are optimized separately for each image at evaluation time.
+The official UPA row counts the segmentation model’s trainable parameters with encoder skips turned off. The upstream UPA kernels are optimized separately for each image at evaluation time.
 
 ## Run the notebook on Colab
 
@@ -66,6 +68,8 @@ The pinned upstream `UPA` function runs a CUDA optimization loop for each image.
 Keep the seed, learning rate, batch size, and epoch count fixed. For each run, use **Preview official Upsample Anything** with the same validation frame count. Use three frames for a smoke check, then increase the count for comparisons. Compare full-resolution validation mean IoU, sign IoU, and wrong-pixel counts. Compare epoch times too, since the half-resolution path computes four times as many bottleneck positions. Run the held-out test after choosing your settings.
 
 To test capacity on its own, keep your chosen score grid and loss fixed. Run width `16` with `0` blocks, then width `32` with `0` blocks, then width `32` with `3` blocks. This separates the effect of adding channels from the effect of adding layers.
+
+To test the skip connections, keep the model width, loss, and score grid fixed. Compare `upa_skip_connections = False` and `True` on the same full-resolution UPA validation frames. Look at small signs and object outlines alongside mean IoU.
 
 The balanced loss uses the training split’s class coverage and caps weights at 4×. Inspect signs for both missed detections and false positives. If signs remain the weakest class, inspect their masks and image resolution before changing model depth. If you try another kernel size, keep the score grid and loss fixed and check the shapes before training.
 
