@@ -42,7 +42,7 @@ The official UPA row counts the segmentation model’s trainable parameters. The
 
    ```powershell
    New-Item -ItemType Directory -Force artifacts | Out-Null
-   Compress-Archive -LiteralPath neighborhood_vision\camvid.py, neighborhood_vision\overlay.py, neighborhood_vision\unet.py, neighborhood_vision\train_unet.py, neighborhood_vision\compare_upsampling.py -DestinationPath artifacts\camvid-step3-source.zip -Force
+   Compress-Archive -LiteralPath neighborhood_vision\camvid.py, neighborhood_vision\overlay.py, neighborhood_vision\unet.py, neighborhood_vision\train_unet.py, neighborhood_vision\compare_upsampling.py, neighborhood_vision\border_losses.py -DestinationPath artifacts\camvid-step3-source.zip -Force
    ```
 
 3. Run **Define the U-Net** and **Verify the accelerator**. The device check reports the assigned hardware, such as `Verified cuda on Tesla T4`. Then run **Prepare CamVid**, **Trace the U-Net**, and **Debug on four images**. The trace checks the shapes before you train. The debug cell repeats one batch to reveal errors in preprocessing, loss, or gradient flow. It uses its own weights.
@@ -82,6 +82,12 @@ The combined objective is `weighted cross-entropy + dice_weight × soft Dice los
 In **Train and save**, compare `smoothness_weight = 0.0` with `0.1` while keeping your current loss, score grid, and other settings fixed. The added term measures the difference between the class probabilities of each horizontal and vertical pixel pair that shares a ground-truth label. It skips ignored pixels and pairs across labeled class boundaries. During UPA-only training, it works on the encoder’s score grid, before official UPA.
 
 Compare the masks on the same validation frames and check sign IoU so smoother large regions do not hide lost small objects. If the larger weight erases detail, try `0.05`. The term encourages local consistency and allows multiple separate regions of the same class.
+
+## Train for better borders
+
+Keep **Class-balanced cross-entropy + soft Dice** selected. Set `border_loss_type` to **Boundary** and try `border_weight = 0.1`. This adds a signed-distance loss that uses the labeled class contours. **Hausdorff surrogate** adds squared distance weighting from both the labeled and predicted contours. It emphasizes far-away mistakes, such as stray islands, and takes extra time to build the predicted distance maps. Both variants use normalized, approximate distances and exclude ignored pixels. Cross-entropy and Dice continue to supervise class regions. [Boundary loss paper](https://proceedings.mlr.press/v102/kervadec19a.html) · [Hausdorff loss paper](https://arxiv.org/abs/1904.10030)
+
+Compare **Off** with **Boundary** first. Keep `dice_weight`, `smoothness_weight`, score grid, and training settings fixed. Preview the same validation frames and look at the outlines and the red error areas around them. Track sign IoU and target mean IoU so cleaner large-object borders do not hide worse small-object masks. Try **Hausdorff surrogate** separately if distant false positives remain. Both options work at the score resolution during training, before official UPA.
 
 ## Inspect five test masks
 

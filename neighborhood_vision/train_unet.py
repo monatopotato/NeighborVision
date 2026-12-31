@@ -11,6 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset, default_collate
 
+from .border_losses import BORDER_MODES, border_loss
 from .camvid import CLASS_NAMES, IGNORE_ID, read_pair
 from .unet import UNet, image_tensor, save_checkpoint
 
@@ -105,6 +106,7 @@ def neighbor_consistency_loss(logits: torch.Tensor, labels: torch.Tensor) -> tor
 
 def train_epoch(
     model, batches, optimizer, device, sync=None, *, class_weights=None, dice_weight=0.0, smoothness_weight=0.0,
+    border_mode="off", border_weight=0.0,
 ) -> float:
     model.train()
     weights = class_weights.to(device) if class_weights is not None else None
@@ -115,7 +117,8 @@ def train_epoch(
         images = images.to(device)
         optimizer.zero_grad(set_to_none=True)
         logits = model(images)
-        labels = match_target_size(labels, logits.shape[-2:]).to(device)
+        target = match_target_size(labels, logits.shape[-2:])
+        labels = target.to(device)
         valid = labels != IGNORE_ID
         if weights is None:
             normalizer = valid.sum()
@@ -131,6 +134,10 @@ def train_epoch(
             smoothness = smoothness_weight * neighbor_consistency_loss(logits, labels)
             loss = loss + smoothness
             loss_sum = loss_sum + smoothness * normalizer
+        if border_mode != "off" and border_weight:
+            border = border_weight * border_loss(logits, target, border_mode)
+            loss = loss + border
+            loss_sum = loss_sum + border * normalizer
         loss.backward()
         optimizer.step()
         loss_total += loss_sum.detach()
@@ -227,7 +234,7 @@ def majority_baseline(confusion: torch.Tensor, coverage: Path) -> dict:
 def fit(
     model: UNet, train_batches: DataLoader, val_batches: DataLoader, checkpoint: Path,
     device: torch.device, *, epochs: int, learning_rate: float, sync=None, on_epoch_end=None, class_weights=None,
-    dice_weight: float = 0.0, smoothness_weight: float = 0.0,
+    dice_weight: float = 0.0, smoothness_weight: float = 0.0, border_mode: str = "off", border_weight: float = 0.0,
 ) -> list[dict]:
     if epochs < 1 or learning_rate <= 0:
         raise ValueError("Use at least one epoch and a positive learning rate")
@@ -235,13 +242,18 @@ def fit(
         raise ValueError("The Dice weight must be finite and nonnegative")
     if not isfinite(smoothness_weight) or smoothness_weight < 0:
         raise ValueError("The smoothness weight must be finite and nonnegative")
+    if border_mode not in BORDER_MODES:
+        raise ValueError(f"Unknown border loss {border_mode!r}")
+    if not isfinite(border_weight) or border_weight < 0:
+        raise ValueError("The border loss weight must be finite and nonnegative")
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
     best_miou = -1.0
     history = []
     for epoch in range(1, epochs + 1):
         started = perf_counter()
         loss = train_epoch(model, train_batches, optimizer, device, sync,
-                           class_weights=class_weights, dice_weight=dice_weight, smoothness_weight=smoothness_weight)
+                           class_weights=class_weights, dice_weight=dice_weight, smoothness_weight=smoothness_weight,
+                           border_mode=border_mode, border_weight=border_weight)
         val = summarize(evaluate(model, val_batches, device))
         elapsed = perf_counter() - started
         history.append({"epoch": epoch, "loss": loss, "seconds": elapsed, "validation": val})
