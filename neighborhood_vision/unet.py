@@ -14,8 +14,9 @@ from .unet_model import UNet
 PREPROCESSING = "letterbox-rgb-zero-pad-divide-by-255"
 
 
-def model_source_digest() -> str:
-    source = Path(unet_model.__file__).read_text(encoding="utf-8")
+def model_source_digest(model_definition=None) -> str:
+    model_definition = unet_model if model_definition is None else model_definition
+    source = Path(model_definition.__file__).read_text(encoding="utf-8")
     return sha256(source.rstrip().encode("utf-8")).hexdigest()
 
 
@@ -50,21 +51,22 @@ def save_checkpoint(path: Path, model: UNet, epoch: int, val_miou: float) -> Non
     partial.replace(path)
 
 
-def load_checkpoint(path: Path, device: torch.device | str = "cpu") -> UNet:
+def load_checkpoint(path: Path, device: torch.device | str = "cpu", *, model_definition=None) -> UNet:
+    model_definition = unet_model if model_definition is None else model_definition
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(checkpoint, dict) or (
-        checkpoint.get("architecture") != unet_model.ARCHITECTURE
+        checkpoint.get("architecture") != model_definition.ARCHITECTURE
         or checkpoint.get("preprocessing") != PREPROCESSING
         or checkpoint.get("classes") != list(CLASS_NAMES)
         or checkpoint.get("input_size") != list(INPUT_SIZE)
     ):
         raise ValueError("This checkpoint does not match this U-Net or its CamVid preprocessing")
-    if "model_source_digest" in checkpoint and checkpoint["model_source_digest"] != model_source_digest():
+    if "model_source_digest" in checkpoint and checkpoint["model_source_digest"] != model_source_digest(model_definition):
         raise ValueError("Use the unet_model.py exported with this checkpoint in neighborhood_vision/")
     options = {"base_channels": checkpoint["base_channels"]}
     for name in ("upsampling", "upa_stride", "bottleneck_blocks", "upa_skip_connections"):
         if name in checkpoint:
             options[name] = checkpoint[name]
-    model = unet_model.UNet(**options)
+    model = model_definition.UNet(**options)
     model.load_state_dict(checkpoint["state_dict"])
     return model.to(device).eval()

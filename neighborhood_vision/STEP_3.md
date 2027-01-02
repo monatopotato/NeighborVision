@@ -97,6 +97,14 @@ Compare **Off** with **Boundary** first. Keep `dice_weight`, `smoothness_weight`
 
 After **Evaluate**, run **Show five example masks**. Each row shows the original frame, ground-truth mask, predicted mask, and incorrect pixels in red. The sign counts above the two masks make it easy to see whether the model predicted any sign pixels. The default selects frames that have labeled signs. Turn off `prefer_frames_with_signs` to see a mixed sample. The gallery uses the same checkpoint and upsampling path as evaluation, and it saves `test-mask-examples.png` in the run’s export ZIP.
 
+## Predict at the original image size with UPA
+
+On a T4, run the setup cells through **Verify the accelerator**, then open **Predict at the original image size**. Check `predict_original_image`. Upload your exported model ZIP and one image together. If you already trained in this session, check `use_current_checkpoint` and upload just the image. This works with an existing UPA-only checkpoint and does not require CamVid setup or another training run.
+
+For a `960×720` input and quarter-resolution scores, the encoder predicts a `64×48` grid. Official UPA uses the `960×720` RGB guide to restore the pixel grid. Other aspect ratios and sizes get temporary padding so the guide remains an integer multiple of the score grid. The result is cropped back to the input dimensions. Large images use overlapping tiles. The notebook saves a class-ID PNG and a color overlay, both at the original width and height.
+
+The post-training validation and test metrics above use the `256×192` CamVid preprocessing grid, so the existing scores remain comparable across runs.
+
 ## Load the weights on your PC
 
 Download and extract `camvid-unet-export.zip` from the last notebook cell. Place `camvid-unet.pt` in the local repo’s `artifacts` directory. If you edited the notebook’s model cell, copy the exported `unet_model.py` to `neighborhood_vision/unet_model.py`. The preview checks that the source matches the checkpoint. It builds the model, loads the `state_dict`, sets evaluation mode, and runs it on the CPU. [PyTorch saving and loading guide](https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html)
