@@ -22,11 +22,13 @@ from .overlay import fit_rect, preview_frame
 CAMERA_DEFAULTS = {"Built-in laptop camera": "0", "External webcam": "1"}
 SOURCE_FIELDS = {
     **dict.fromkeys(CAMERA_DEFAULTS, "Camera index"),
+    "Image file": "Image path",
     "Video file": "Video path",
     "Phone stream": "Stream URL",
 }
 VIDEO_VIEWS = {"Side by side": (0, 1), "Camera only": (0,), "Mask only": (1,)}
 FrameProcessor = Callable[[np.ndarray], np.ndarray]
+SnapshotProcessor = Callable[[np.ndarray, Event], np.ndarray]
 
 
 def parse_source(kind: str, value: str) -> int | str:
@@ -39,10 +41,10 @@ def parse_source(kind: str, value: str) -> int | str:
         except ValueError:
             pass
         raise ValueError("Enter a camera index such as 0 or 1.")
-    if kind == "Video file":
+    if kind in {"Image file", "Video file"}:
         if Path(value).is_file():
             return str(Path(value).resolve())
-        raise ValueError("Choose an existing video file.")
+        raise ValueError(f"Choose an existing {kind.lower()}.")
 
     url = urlsplit(value)
     if url.scheme in {"http", "https", "rtsp"} and url.hostname:
@@ -51,7 +53,10 @@ def parse_source(kind: str, value: str) -> int | str:
 
 
 class CaptureSession:
-    def __init__(self, kind: str, source: int | str, processor: FrameProcessor | None = None):
+    def __init__(
+        self, kind: str, source: int | str, processor: FrameProcessor | None = None,
+        snapshot_processor: SnapshotProcessor | None = None,
+    ):
         self.kind = kind
         self.source = source
         self.stop = Event()
@@ -59,9 +64,13 @@ class CaptureSession:
         self.latest: np.ndarray | None = None
         self.annotated: tuple[np.ndarray, np.ndarray] | None = None
         self.processor = processor
+        self.snapshot_processor = snapshot_processor
+        self.snapshot: np.ndarray | None = None
+        self.predicting = Event()
         self.capture_done = Event()
         self.thread = Thread(target=self.read_frames, daemon=True)
-        self.inference_thread = Thread(target=self.segment_frames, daemon=True) if processor else None
+        task = self.segment_snapshots if snapshot_processor else self.segment_frames
+        self.inference_thread = Thread(target=task, daemon=True) if processor or snapshot_processor else None
 
     def start(self) -> None:
         self.thread.start()
@@ -72,6 +81,33 @@ class CaptureSession:
         return self.thread.is_alive() or (
             self.inference_thread is not None and self.inference_thread.is_alive()
         )
+
+    def request_prediction(self) -> None:
+        if self.snapshot_processor and self.latest is not None and not self.predicting.is_set() and not self.stop.is_set():
+            self.snapshot = self.latest
+            self.predicting.set()
+
+    def segment_snapshots(self) -> None:
+        while not self.stop.is_set():
+            if not self.predicting.wait(0.05):
+                if self.capture_done.is_set() and self.latest is None:
+                    return
+                continue
+            frame = self.snapshot
+            started = monotonic()
+            self.status.put("Predicting captured frame with UPA on CPU…")
+            try:
+                rendered = self.snapshot_processor(frame, self.stop)
+                if not self.stop.is_set():
+                    self.annotated = (frame, rendered)
+                    height, width = frame.shape[:2]
+                    self.status.put(f"UPA mask ready · {width}×{height} · {monotonic() - started:.1f}s")
+            except (OSError, RuntimeError, ValueError, cv2.error) as error:
+                if not self.stop.is_set():
+                    self.status.put(f"Segmentation failed. {error}")
+            finally:
+                self.snapshot = None
+                self.predicting.clear()
 
     def segment_frames(self) -> None:
         processor = self.processor
@@ -98,6 +134,13 @@ class CaptureSession:
         capture = cv2.VideoCapture()
         result = "Stopped."
         try:
+            if self.kind == "Image file":
+                self.latest = cv2.imdecode(np.fromfile(self.source, dtype=np.uint8), cv2.IMREAD_COLOR)
+                if self.latest is None:
+                    result = "Could not read the image. Try a PNG or JPEG."
+                else:
+                    result = "Image loaded. Select Predict frame." if self.snapshot_processor else "Image loaded."
+                return
             if self.kind == "Phone stream":
                 opened = capture.open(self.source, cv2.CAP_FFMPEG, [
                     cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
@@ -117,6 +160,7 @@ class CaptureSession:
             interval = 1 / fps if math.isfinite(fps) and fps > 0 else 1 / 30
             deadline = monotonic()
             self.status.put(
+                "Connected. Select Predict frame." if self.snapshot_processor else
                 "Connected. Running model inference." if self.processor else
                 "Connected. The right panel uses a synthetic mask."
             )
@@ -124,7 +168,7 @@ class CaptureSession:
                 ok, frame = capture.read()
                 if not ok or frame is None or frame.size == 0:
                     if is_file and self.latest is not None:
-                        result = "End of video. Select Start to replay."
+                        result = "End of video. Predict the last frame or select Stop." if self.snapshot_processor else "End of video. Select Start to replay."
                     else:
                         result = "No more frames received. Check the source and try again."
                     break
@@ -133,7 +177,7 @@ class CaptureSession:
                 if is_file:
                     deadline += interval
                     self.stop.wait(max(0, deadline - monotonic()))
-        except cv2.error:
+        except (OSError, cv2.error):
             result = "The video backend could not read this source. Check the URL, device, or file."
         finally:
             capture.release()
@@ -142,7 +186,10 @@ class CaptureSession:
 
 
 class PreviewApp:
-    def __init__(self, root: tk.Tk, processor: FrameProcessor | None = None, class_name: str = "tree"):
+    def __init__(
+        self, root: tk.Tk, processor: FrameProcessor | None = None, class_name: str = "tree",
+        *, snapshot_processor: SnapshotProcessor | None = None,
+    ):
         self.root = root
         self.session: CaptureSession | None = None
         self.displayed_frame: np.ndarray | None = None
@@ -150,6 +197,7 @@ class PreviewApp:
         self.latest_frame: np.ndarray | None = None
         self.latest_pair: tuple[np.ndarray, np.ndarray] | None = None
         self.processor = processor
+        self.snapshot_processor = snapshot_processor
         self.photos: list[tk.PhotoImage] = []
         self.last_sizes = None
         self.closing = False
@@ -197,6 +245,9 @@ class PreviewApp:
         ttk.Label(controls, textvariable=self.message).grid(
             row=1, column=2, columnspan=5, sticky="w", pady=(6, 0),
         )
+        if self.snapshot_processor:
+            self.predict_button = ttk.Button(controls, text="Predict frame", command=self.predict_frame, state="disabled")
+            self.predict_button.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         self.audio = AudioControls(content)
         self.audio.pack(fill="x", pady=(0, 12))
@@ -206,7 +257,10 @@ class PreviewApp:
         self.panels.rowconfigure(0, weight=1)
         self.video_panels = []
         self.canvases = []
-        mask_title = f"Model mask · {class_name}" if processor else "Synthetic mask preview"
+        mask_title = (
+            f"UPA snapshot · {class_name}" if snapshot_processor else
+            f"Model mask · {class_name}" if processor else "Synthetic mask preview"
+        )
         for title in ("Camera input", mask_title):
             panel = ttk.LabelFrame(self.panels, text=title, padding=6)
             canvas = tk.Canvas(panel, background="#151b22", highlightthickness=0, width=1, height=1)
@@ -222,7 +276,7 @@ class PreviewApp:
         kind = self.kind.get()
         self.field_label.configure(text=SOURCE_FIELDS[kind])
         self.entry.configure(textvariable=self.entries[kind])
-        if kind == "Video file":
+        if kind in {"Image file", "Video file"}:
             self.browse.grid()
         else:
             self.browse.grid_remove()
@@ -231,6 +285,7 @@ class PreviewApp:
         else:
             self.message.set({
                 "Phone stream": "Paste the direct stream URL from a phone camera app, then select Start.",
+                "Image file": "Choose a PNG or JPEG, then select Start.",
                 "Video file": "Choose a local video to check the preview without a camera.",
             }[kind])
 
@@ -245,9 +300,14 @@ class PreviewApp:
             self.video_panels[index].grid(row=0, column=column, sticky="nsew", padx=3)
 
     def select_file(self) -> None:
-        filename = filedialog.askopenfilename(title="Choose a video clip")
+        kind = self.kind.get()
+        filename = filedialog.askopenfilename(title="Choose an image" if kind == "Image file" else "Choose a video clip")
         if filename:
-            self.entries["Video file"].set(filename)
+            self.entries[kind].set(filename)
+
+    def predict_frame(self) -> None:
+        if self.session is not None:
+            self.session.request_prediction()
 
     def start(self) -> None:
         if self.session is not None or self.closing:
@@ -265,7 +325,7 @@ class PreviewApp:
         self.photos.clear()
         for canvas in self.canvases:
             canvas.delete("all")
-        self.session = CaptureSession(kind, source, self.processor)
+        self.session = CaptureSession(kind, source, self.processor, self.snapshot_processor)
         self.source_picker.configure(state="disabled")
         self.entry.configure(state="disabled")
         self.browse.configure(state="disabled")
@@ -298,6 +358,8 @@ class PreviewApp:
             except Empty:
                 pass
             if finished:
+                if self.session.stop.is_set():
+                    self.message.set("Stopped.")
                 self.session = None
                 self.source_picker.configure(state="readonly")
                 self.entry.configure(state="normal")
@@ -310,9 +372,18 @@ class PreviewApp:
             self.root.destroy()
             return
 
+        if self.snapshot_processor:
+            ready = (
+                self.session is not None and self.session.latest is not None
+                and not self.session.predicting.is_set() and not self.session.stop.is_set()
+            )
+            self.predict_button.configure(state="normal" if ready else "disabled")
+
         frame, rendered = self.latest_frame, None
         if self.processor and 1 in self.active_views and self.latest_pair is not None:
             frame, rendered = self.latest_pair
+        if self.snapshot_processor and self.latest_pair is not None:
+            rendered = self.latest_pair[1]
         if frame is not self.displayed_frame or rendered is not self.rendered_frame:
             self.displayed_frame = frame
             self.rendered_frame = rendered
@@ -329,15 +400,15 @@ class PreviewApp:
 
     def draw_frames(self, frame: np.ndarray, sizes: tuple[tuple[int, int], ...]) -> None:
         self.photos.clear()
-        height, width = frame.shape[:2]
         for index, (target_width, target_height) in zip(self.active_views, sizes):
             canvas = self.canvases[index]
             image = frame
             if index == 1:
-                image = self.rendered_frame if self.processor else preview_frame(frame)
+                image = self.rendered_frame if self.processor or self.snapshot_processor else preview_frame(frame)
                 if image is None:
                     canvas.delete("all")
                     continue
+            height, width = image.shape[:2]
             content = fit_rect(width, height, target_width, target_height)
             resized = cv2.resize(image, (content.width, content.height), interpolation=cv2.INTER_AREA)
             rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
@@ -350,10 +421,11 @@ class PreviewApp:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, help="Load trained CamVid U-Net weights on the CPU")
+    parser.add_argument("--checkpoint", type=Path, help="Load trained CamVid segmentation weights")
     parser.add_argument("--class-name", choices=("tree", "car", "building", "road", "sign"), default="tree")
     args = parser.parse_args()
     processor = None
+    snapshot_processor = None
     if args.checkpoint:
         try:
             import torch
@@ -362,12 +434,15 @@ def main() -> None:
 
             torch.set_num_threads(min(4, torch.get_num_threads()))
             processor = Segmenter(args.checkpoint, args.class_name)
+            if processor.snapshot_only:
+                snapshot_processor = processor.predict_snapshot
+                processor = None
         except ImportError as error:
             parser.exit(1, f"Install PyTorch to use model checkpoints. {error}\n")
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, UnpicklingError) as error:
             parser.exit(1, f"Could not load checkpoint: {error}\n")
     root = tk.Tk()
-    PreviewApp(root, processor, args.class_name)
+    PreviewApp(root, processor, args.class_name, snapshot_processor=snapshot_processor)
     root.mainloop()
 
 

@@ -1,6 +1,5 @@
 """Compare a guided upsampler and bilinear interpolation on the same predictions."""
 
-from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from runpy import run_path
 from time import perf_counter
@@ -14,20 +13,25 @@ from torch.nn import functional as F
 from .camvid import CLASS_NAMES, IGNORE_ID, INPUT_SIZE, contact_row
 from .overlay import Rect
 from .train_unet import pixel_confusion, pixel_error_counts, summarize
-from .unet import image_tensor, load_checkpoint
+from .unet import image_tensor, load_checkpoint_with_source
 
 
 UPA_REVISION = "39251463a8bb352785c063c3c3f941f1dcdf4c51"
 
 
-def load_official_upa(directory: Path):
+def official_upa_source(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
     upstream = directory / f"upsample_anything_{UPA_REVISION}.py"
     if not upstream.exists():
         partial = upstream.with_suffix(".py.part")
         url = f"https://raw.githubusercontent.com/seominseok0429/Upsample-Anything_Pytorch/{UPA_REVISION}/src/upsample_anything.py"
         urlretrieve(url, partial)
         partial.replace(upstream)
-    return run_path(str(upstream))["UPA"]
+    return upstream
+
+
+def load_official_upa(directory: Path):
+    return run_path(str(official_upa_source(directory)))["UPA"]
 
 
 def upa_prediction(rgb: np.ndarray, probabilities: torch.Tensor, upsample) -> torch.Tensor:
@@ -50,21 +54,17 @@ def load_exported_upa(archive, directory: Path, device: torch.device):
     checkpoint = directory / "camvid-unet.pt"
     for path in (model_file, checkpoint):
         path.write_bytes(archive.read(path.name))
-    spec = spec_from_file_location("neighborhood_vision.exported_unet_model", model_file)
-    model_definition = module_from_spec(spec)
-    spec.loader.exec_module(model_definition)
-    return load_checkpoint(checkpoint, device, model_definition=model_definition)
+    return load_checkpoint_with_source(checkpoint, model_file, device)
 
 
-def _tiled_upa(guide, probabilities, scale, upsample, max_tile_side):
+def _tiled_upa(guide, probabilities, scale, upsample, max_tile_side, radius):
     if max(guide.shape[:2]) <= max_tile_side:
         return upa_prediction(guide, probabilities, upsample).to(torch.uint8).numpy()
 
     tile_cells = max_tile_side // scale
     if tile_cells < 1:
         raise ValueError(f"Increase the tile size to at least {scale} pixels per side")
-    # Official UPA uses neighbors out to a radius of eight low-resolution cells.
-    halo = min(8, (tile_cells - 1) // 3)
+    halo = min(radius, (tile_cells - 1) // 3)
     core = tile_cells - 2 * halo
     low_height, low_width = probabilities.shape[-2:]
     row_step = low_height if low_height <= tile_cells else core
@@ -84,7 +84,7 @@ def _tiled_upa(guide, probabilities, scale, upsample, max_tile_side):
     return prediction
 
 
-def predict_native_upa(model, rgb: np.ndarray, device, upsample, *, max_tile_side: int = 384) -> np.ndarray:
+def predict_native_upa(model, rgb: np.ndarray, device, upsample, *, max_tile_side: int = 384, radius: int = 8) -> np.ndarray:
     """Predict class IDs on the original input pixel grid using official UPA."""
     if getattr(model, "upsampling", None) != "upa":
         raise ValueError("Native UPA prediction requires an Official UPA only checkpoint")
@@ -110,7 +110,7 @@ def predict_native_upa(model, rgb: np.ndarray, device, upsample, *, max_tile_sid
     if probabilities.shape != (1, len(CLASS_NAMES), low_height, low_width):
         raise ValueError("The checkpoint's score grid does not match its configured UPA stride")
 
-    mask = _tiled_upa(guide, probabilities, scale, upsample, max_tile_side)
+    mask = _tiled_upa(guide, probabilities, scale, upsample, max_tile_side, radius)
     return mask[original.region].copy()
 
 

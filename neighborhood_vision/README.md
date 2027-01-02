@@ -16,9 +16,11 @@ If `.venv` already exists, start with the `pip install` line to add the audio de
 
 To open a trained segmentation checkpoint, follow the [Step 3 training and webcam instructions](STEP_3.md). Opening the app without a checkpoint uses the synthetic mask from Step 1.
 
+For **Official UPA only**, keep the exported `unet_model.py` beside `camvid-unet.pt`, then launch the preview with `--checkpoint` pointed at that file. Select **Start**, then **Predict frame** to segment the current camera frame, photo, or video frame on the CPU. The left panel keeps showing the input and the right panel shows the captured snapshot with its original-resolution overlay.
+
 ## Choose inputs and outputs
 
-- **Video input** offers **Built-in laptop camera** (starts at index `0`) and **External webcam** (starts at `1`). Windows can expose cameras in a different order. If the wrong feed opens, select **Stop**, change the index, and select **Start**. Each choice keeps its own index while the app is open. **Video file** lets you replay a clip. **Phone stream** is available for a direct video URL if you use one later.
+- **Video input** offers **Built-in laptop camera** (starts at index `0`) and **External webcam** (starts at `1`). Windows can expose cameras in a different order. If the wrong feed opens, select **Stop**, change the index, and select **Start**. Each choice keeps its own index while the app is open. **Image file** opens a still photo, **Video file** replays a clip, and **Phone stream** accepts a direct video URL.
 - **Video output** controls what appears in the app window. Choose **Side by side**, **Camera only**, or **Mask only**. The mask view shows the camera image with the overlay.
 - **Microphone** selects which input device records the test clip. **Speakers** selects the playback device. **System default** follows the operating system selection. Windows may list the same physical device under multiple audio APIs.
 - **Record 3 sec** captures a short clip into memory. **Play test** sends that clip to the selected speakers or headphones. Once playback finishes, you can change the output and play the same clip again. The app starts recording only when you select **Record 3 sec**.

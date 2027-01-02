@@ -55,7 +55,7 @@ The official UPA row counts the segmentation model’s trainable parameters with
 
 After **Train and save**, enable `run_upsample_anything` in **Preview official Upsample Anything** and start with `validation_frames = 3`. For **Official UPA only**, the preview compares the upsampled prediction with ground truth. For **Standard U-Net**, it compares bilinear and UPA using half-resolution predictions, with the normal full-resolution model as a reference. Both show masks and report wrong pixels and mean IoU. [Upsample Anything paper](https://arxiv.org/abs/2511.16301)
 
-The pinned upstream `UPA` function runs a CUDA optimization loop for each image. For the UPA-only checkpoint, **Evaluate** uses it as the sole upsampler over the held-out test split. Use a standard checkpoint for the Windows webcam preview. [Pinned upstream implementation](https://github.com/seominseok0429/Upsample-Anything_Pytorch/blob/39251463a8bb352785c063c3c3f941f1dcdf4c51/src/upsample_anything.py)
+The pinned upstream `UPA` function runs a CUDA optimization loop for each image. For the UPA-only checkpoint, **Evaluate** uses it as the sole upsampler over the held-out test split. The Windows preview has a CPU snapshot mode for those checkpoints. [Pinned upstream implementation](https://github.com/seominseok0429/Upsample-Anything_Pytorch/blob/39251463a8bb352785c063c3c3f941f1dcdf4c51/src/upsample_anything.py)
 
 ## Compare improvements one at a time
 
@@ -107,7 +107,7 @@ The post-training validation and test metrics above use the `256×192` CamVid pr
 
 ## Load the weights on your PC
 
-Download and extract `camvid-unet-export.zip` from the last notebook cell. Place `camvid-unet.pt` in the local repo’s `artifacts` directory. If you edited the notebook’s model cell, copy the exported `unet_model.py` to `neighborhood_vision/unet_model.py`. The preview checks that the source matches the checkpoint. It builds the model, loads the `state_dict`, sets evaluation mode, and runs it on the CPU. [PyTorch saving and loading guide](https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html)
+Download and extract `camvid-unet-export.zip` into a folder under `artifacts/`. Keep its `unet_model.py` beside `camvid-unet.pt`. The preview verifies that the source matches the checkpoint, builds the model, loads the `state_dict`, and runs it on the CPU. [PyTorch saving and loading guide](https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html)
 
 If PyTorch is missing locally, install it once in your project environment:
 
@@ -118,10 +118,12 @@ If PyTorch is missing locally, install it once in your project environment:
 Open the model preview:
 
 ```powershell
-.\.venv\Scripts\python.exe -m neighborhood_vision.preview --checkpoint artifacts\camvid-unet.pt --class-name tree
+.\.venv\Scripts\python.exe -m neighborhood_vision.preview --checkpoint artifacts\camvid-unet-export\camvid-unet.pt --class-name tree
 ```
 
-Choose **Built-in laptop camera**, **External webcam**, or a saved outdoor clip and select **Start**. The right panel highlights the selected class. Use `--class-name car`, `building`, `road`, or `sign` to try another class. The app keeps each mask aligned to the exact frame the model ran on. Try a saved outdoor clip with a clearly visible target class first. The early model’s output will depend on its validation performance and how similar the clip is to CamVid.
+Choose **Built-in laptop camera**, **External webcam**, **Image file**, or a saved outdoor clip and select **Start**. With a standard checkpoint, the right panel highlights the selected class as frames arrive. With an **Official UPA only** checkpoint, select **Predict frame**. The overlay on the right uses the captured frame’s original pixel grid, and the left panel continues showing the live input. Use `--class-name car`, `building`, `road`, or `sign` to try another class.
+
+The local UPA mode uses the pinned official kernel with a six-step CPU fit on a smaller RGB guide and a radius of three score-grid cells. It applies the fitted kernel in overlapping tiles at the input's original size. It can give different masks than the Colab T4 configuration. The first run downloads the pinned source into `artifacts/upa-runtime/` if it is missing. [Pinned upstream implementation](https://github.com/seominseok0429/Upsample-Anything_Pytorch/blob/39251463a8bb352785c063c3c3f941f1dcdf4c51/src/upsample_anything.py)
 
 To try the integration before Colab finishes, use `--checkpoint artifacts\camvid-unet-cpu-smoke.pt --class-name road`. This one-epoch CPU checkpoint reached **27.1% validation target mIoU**. Use the Colab checkpoint for your trained-model evaluation.
 

@@ -1,6 +1,7 @@
 """Preprocessing and portable checkpoint helpers for the editable U-Net."""
 
 from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 import numpy as np
@@ -70,3 +71,11 @@ def load_checkpoint(path: Path, device: torch.device | str = "cpu", *, model_def
     model = model_definition.UNet(**options)
     model.load_state_dict(checkpoint["state_dict"])
     return model.to(device).eval()
+
+
+def load_checkpoint_with_source(path: Path, source: Path, device: torch.device | str = "cpu") -> UNet:
+    """Load a checkpoint alongside its exported architecture definition."""
+    spec = spec_from_file_location("neighborhood_vision.exported_unet_model", source)
+    model_definition = module_from_spec(spec)
+    spec.loader.exec_module(model_definition)
+    return load_checkpoint(path, device, model_definition=model_definition)
