@@ -43,7 +43,7 @@ def letterbox_rgb(frame: np.ndarray, size: tuple[int, int]) -> tuple[np.ndarray,
 
 
 def restore_mask(mask: np.ndarray, content: Rect, frame_size: tuple[int, int]) -> np.ndarray:
-    """Crop model-input padding from a binary uint8 mask and restore the frame size."""
+    """Crop model-input padding from a uint8 mask and restore the frame size."""
     return cv2.resize(mask[content.region], frame_size, interpolation=cv2.INTER_NEAREST)
 
 
@@ -59,6 +59,21 @@ def blend_mask(
     selected = mask != 0
     result = frame.copy()
     result[selected] = np.rint((1 - opacity) * frame[selected] + opacity * np.array(color))
+    return result
+
+
+def blend_classes(
+    frame: np.ndarray, classes: np.ndarray, palette: np.ndarray, class_id: int | None = None,
+    opacity: float = 0.45,
+) -> np.ndarray:
+    """Tint known classes with their BGR colors, leaving background untouched in all-class mode."""
+    if classes.shape != frame.shape[:2]:
+        raise ValueError("Class map must match the frame height and width")
+    selected = (classes > 0) & (classes < len(palette)) if class_id is None else classes == class_id
+    result = frame.copy()
+    result[selected] = np.rint(
+        (1 - opacity) * frame[selected] + opacity * palette[classes[selected]],
+    )
     return result
 
 

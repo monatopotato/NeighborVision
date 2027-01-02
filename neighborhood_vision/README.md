@@ -16,7 +16,9 @@ If `.venv` already exists, start with the `pip install` line to add the audio de
 
 To open a trained segmentation checkpoint, follow the [Step 3 training and webcam instructions](STEP_3.md). Opening the app without a checkpoint uses the synthetic mask from Step 1.
 
-For **Official UPA only**, keep the exported `unet_model.py` beside `camvid-unet.pt`, then launch the preview with `--checkpoint` pointed at that file. Select **Start**, then **Predict frame** to segment the current camera frame, photo, or video frame on the CPU. The left panel keeps showing the input and the right panel shows the captured snapshot with its original-resolution overlay.
+Launch the preview with `--checkpoint` to color all recognized classes on the selected camera, photo, or video input. Use **Show masks for** to inspect one class.
+
+For **Official UPA only**, keep the exported `unet_model.py` beside `camvid-unet.pt`. After you select **Start**, the app predicts on the CPU and shows each completed, original-resolution overlay on the right while the input continues on the left. It grabs the newest available frame when the previous prediction finishes. Turn off **Auto-predict** to use **Predict frame** on demand.
 
 ## Choose inputs and outputs
 

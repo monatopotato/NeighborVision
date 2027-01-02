@@ -118,10 +118,12 @@ If PyTorch is missing locally, install it once in your project environment:
 Open the model preview:
 
 ```powershell
-.\.venv\Scripts\python.exe -m neighborhood_vision.preview --checkpoint artifacts\camvid-unet-export\camvid-unet.pt --class-name tree
+.\.venv\Scripts\python.exe -m neighborhood_vision.preview --checkpoint artifacts\camvid-unet-export\camvid-unet.pt
 ```
 
-Choose **Built-in laptop camera**, **External webcam**, **Image file**, or a saved outdoor clip and select **Start**. With a standard checkpoint, the right panel highlights the selected class as frames arrive. With an **Official UPA only** checkpoint, select **Predict frame**. The overlay on the right uses the captured frame’s original pixel grid, and the left panel continues showing the live input. Use `--class-name car`, `building`, `road`, or `sign` to try another class.
+Choose **Built-in laptop camera**, **External webcam**, **Image file**, or **Video file**, then select **Start**. The right panel colors the regions predicted as tree, car, building, road, or sign. Use **Show masks for** to switch between all classes and a single class. The `--class-name` flag sets the initial selection.
+
+With an **Official UPA only** checkpoint, the app automatically predicts one frame at a time. The right panel shows the most recent completed overlay at the captured frame’s original resolution, and the left panel continues showing the live input. Turn off **Auto-predict** to choose when to capture a frame with **Predict frame**.
 
 The local UPA mode uses the pinned official kernel with a six-step CPU fit on a smaller RGB guide and a radius of three score-grid cells. It applies the fitted kernel in overlapping tiles at the input's original size. It can give different masks than the Colab T4 configuration. The first run downloads the pinned source into `artifacts/upa-runtime/` if it is missing. [Pinned upstream implementation](https://github.com/seominseok0429/Upsample-Anything_Pytorch/blob/39251463a8bb352785c063c3c3f941f1dcdf4c51/src/upsample_anything.py)
 

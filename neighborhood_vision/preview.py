@@ -16,7 +16,8 @@ import cv2
 import numpy as np
 
 from .audio import AudioControls
-from .overlay import fit_rect, preview_frame
+from .camvid import CLASS_NAMES, DISPLAY_BGR
+from .overlay import blend_classes, fit_rect, preview_frame
 
 
 CAMERA_DEFAULTS = {"Built-in laptop camera": "0", "External webcam": "1"}
@@ -27,6 +28,7 @@ SOURCE_FIELDS = {
     "Phone stream": "Stream URL",
 }
 VIDEO_VIEWS = {"Side by side": (0, 1), "Camera only": (0,), "Mask only": (1,)}
+MASK_CLASSES = {name.title(): class_id for class_id, name in enumerate(CLASS_NAMES) if class_id > 0}
 FrameProcessor = Callable[[np.ndarray], np.ndarray]
 SnapshotProcessor = Callable[[np.ndarray, Event], np.ndarray]
 
@@ -62,10 +64,11 @@ class CaptureSession:
         self.stop = Event()
         self.status: SimpleQueue[str] = SimpleQueue()
         self.latest: np.ndarray | None = None
-        self.annotated: tuple[np.ndarray, np.ndarray] | None = None
+        self.prediction: tuple[np.ndarray, np.ndarray] | None = None
         self.processor = processor
         self.snapshot_processor = snapshot_processor
         self.snapshot: np.ndarray | None = None
+        self.last_requested: np.ndarray | None = None
         self.predicting = Event()
         self.capture_done = Event()
         self.thread = Thread(target=self.read_frames, daemon=True)
@@ -82,9 +85,14 @@ class CaptureSession:
             self.inference_thread is not None and self.inference_thread.is_alive()
         )
 
-    def request_prediction(self) -> None:
+    def request_prediction(self, *, automatic: bool = False) -> None:
         if self.snapshot_processor and self.latest is not None and not self.predicting.is_set() and not self.stop.is_set():
-            self.snapshot = self.latest
+            frame = self.latest
+            if automatic and self.last_requested is not None:
+                # Skip completed frames and pause automatic requests if the previous prediction failed.
+                if frame is self.last_requested or self.prediction is None or self.prediction[0] is not self.last_requested:
+                    return
+            self.snapshot = self.last_requested = frame
             self.predicting.set()
 
     def segment_snapshots(self) -> None:
@@ -97,9 +105,9 @@ class CaptureSession:
             started = monotonic()
             self.status.put("Predicting captured frame with UPA on CPU…")
             try:
-                rendered = self.snapshot_processor(frame, self.stop)
+                classes = self.snapshot_processor(frame, self.stop)
                 if not self.stop.is_set():
-                    self.annotated = (frame, rendered)
+                    self.prediction = (frame, classes)
                     height, width = frame.shape[:2]
                     self.status.put(f"UPA mask ready · {width}×{height} · {monotonic() - started:.1f}s")
             except (OSError, RuntimeError, ValueError, cv2.error) as error:
@@ -119,11 +127,11 @@ class CaptureSession:
             frame = self.latest
             if frame is not None and frame is not last_frame:
                 try:
-                    rendered = processor(frame)
+                    classes = processor(frame)
                 except (RuntimeError, ValueError, cv2.error) as error:
                     self.status.put(f"Segmentation failed. {error}")
                     return
-                self.annotated = (frame, rendered)
+                self.prediction = (frame, classes)
                 last_frame = frame
             elif done:
                 return
@@ -139,7 +147,7 @@ class CaptureSession:
                 if self.latest is None:
                     result = "Could not read the image. Try a PNG or JPEG."
                 else:
-                    result = "Image loaded. Select Predict frame." if self.snapshot_processor else "Image loaded."
+                    result = "Image loaded."
                 return
             if self.kind == "Phone stream":
                 opened = capture.open(self.source, cv2.CAP_FFMPEG, [
@@ -160,7 +168,7 @@ class CaptureSession:
             interval = 1 / fps if math.isfinite(fps) and fps > 0 else 1 / 30
             deadline = monotonic()
             self.status.put(
-                "Connected. Select Predict frame." if self.snapshot_processor else
+                "Connected. Waiting for a UPA prediction." if self.snapshot_processor else
                 "Connected. Running model inference." if self.processor else
                 "Connected. The right panel uses a synthetic mask."
             )
@@ -168,7 +176,7 @@ class CaptureSession:
                 ok, frame = capture.read()
                 if not ok or frame is None or frame.size == 0:
                     if is_file and self.latest is not None:
-                        result = "End of video. Predict the last frame or select Stop." if self.snapshot_processor else "End of video. Select Start to replay."
+                        result = "End of video. Last frame available for prediction." if self.snapshot_processor else "End of video. Select Start to replay."
                     else:
                         result = "No more frames received. Check the source and try again."
                     break
@@ -187,7 +195,7 @@ class CaptureSession:
 
 class PreviewApp:
     def __init__(
-        self, root: tk.Tk, processor: FrameProcessor | None = None, class_name: str = "tree",
+        self, root: tk.Tk, processor: FrameProcessor | None = None, class_name: str = "all",
         *, snapshot_processor: SnapshotProcessor | None = None,
     ):
         self.root = root
@@ -196,6 +204,7 @@ class PreviewApp:
         self.rendered_frame: np.ndarray | None = None
         self.latest_frame: np.ndarray | None = None
         self.latest_pair: tuple[np.ndarray, np.ndarray] | None = None
+        self.rendered_pair: tuple[np.ndarray, np.ndarray] | None = None
         self.processor = processor
         self.snapshot_processor = snapshot_processor
         self.photos: list[tk.PhotoImage] = []
@@ -245,9 +254,23 @@ class PreviewApp:
         ttk.Label(controls, textvariable=self.message).grid(
             row=1, column=2, columnspan=5, sticky="w", pady=(6, 0),
         )
-        if self.snapshot_processor:
-            self.predict_button = ttk.Button(controls, text="Predict frame", command=self.predict_frame, state="disabled")
-            self.predict_button.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        if processor or snapshot_processor:
+            mask_controls = ttk.Frame(controls)
+            mask_controls.grid(row=2, column=0, columnspan=7, sticky="w", pady=(6, 0))
+            ttk.Label(mask_controls, text="Show masks for").pack(side="left", padx=(0, 6))
+            self.mask_class = tk.StringVar(value="All classes" if class_name == "all" else class_name.title())
+            self.mask_class.trace_add("write", self.change_mask_class)
+            ttk.Combobox(
+                mask_controls, textvariable=self.mask_class, values=("All classes", *MASK_CLASSES),
+                state="readonly", width=13,
+            ).pack(side="left")
+            if snapshot_processor:
+                self.auto_predict = tk.BooleanVar(value=True)
+                ttk.Checkbutton(mask_controls, text="Auto-predict", variable=self.auto_predict).pack(side="left", padx=12)
+                self.predict_button = ttk.Button(
+                    mask_controls, text="Predict frame", command=self.predict_frame, state="disabled",
+                )
+                self.predict_button.pack(side="left")
 
         self.audio = AudioControls(content)
         self.audio.pack(fill="x", pady=(0, 12))
@@ -257,12 +280,17 @@ class PreviewApp:
         self.panels.rowconfigure(0, weight=1)
         self.video_panels = []
         self.canvases = []
-        mask_title = (
-            f"UPA snapshot · {class_name}" if snapshot_processor else
-            f"Model mask · {class_name}" if processor else "Synthetic mask preview"
-        )
-        for title in ("Camera input", mask_title):
+        mask_title = "UPA masks · latest prediction" if snapshot_processor else "Model masks" if processor else "Synthetic mask preview"
+        for index, title in enumerate(("Video input", mask_title)):
             panel = ttk.LabelFrame(self.panels, text=title, padding=6)
+            if index == 1 and (processor or snapshot_processor):
+                legend = ttk.Frame(panel)
+                legend.pack(fill="x", pady=(0, 4))
+                for name, class_id in MASK_CLASSES.items():
+                    blue, green, red = DISPLAY_BGR[class_id]
+                    swatch = tk.Canvas(legend, width=9, height=9, highlightthickness=0, background=f"#{red:02x}{green:02x}{blue:02x}")
+                    swatch.pack(side="left", padx=(0, 3))
+                    ttk.Label(legend, text=name).pack(side="left", padx=(0, 8))
             canvas = tk.Canvas(panel, background="#151b22", highlightthickness=0, width=1, height=1)
             canvas.pack(fill="both", expand=True)
             self.video_panels.append(panel)
@@ -309,6 +337,9 @@ class PreviewApp:
         if self.session is not None:
             self.session.request_prediction()
 
+    def change_mask_class(self, *_args) -> None:
+        self.rendered_pair = None
+
     def start(self) -> None:
         if self.session is not None or self.closing:
             return
@@ -322,6 +353,7 @@ class PreviewApp:
         self.rendered_frame = None
         self.latest_frame = None
         self.latest_pair = None
+        self.rendered_pair = None
         self.photos.clear()
         for canvas in self.canvases:
             canvas.delete("all")
@@ -351,7 +383,7 @@ class PreviewApp:
         if self.session is not None:
             finished = not self.session.is_running()
             self.latest_frame = self.session.latest
-            self.latest_pair = self.session.annotated
+            self.latest_pair = self.session.prediction
             try:
                 while True:
                     self.message.set(self.session.status.get_nowait())
@@ -373,20 +405,25 @@ class PreviewApp:
             return
 
         if self.snapshot_processor:
+            if self.session is not None and self.auto_predict.get():
+                self.session.request_prediction(automatic=True)
             ready = (
                 self.session is not None and self.session.latest is not None
                 and not self.session.predicting.is_set() and not self.session.stop.is_set()
             )
             self.predict_button.configure(state="normal" if ready else "disabled")
 
-        frame, rendered = self.latest_frame, None
+        if self.latest_pair is not None and self.latest_pair is not self.rendered_pair:
+            source, classes = self.latest_pair
+            self.rendered_frame = blend_classes(source, classes, DISPLAY_BGR, MASK_CLASSES.get(self.mask_class.get()))
+            self.rendered_pair = self.latest_pair
+            self.last_sizes = None
+
+        frame = self.latest_frame
         if self.processor and 1 in self.active_views and self.latest_pair is not None:
-            frame, rendered = self.latest_pair
-        if self.snapshot_processor and self.latest_pair is not None:
-            rendered = self.latest_pair[1]
-        if frame is not self.displayed_frame or rendered is not self.rendered_frame:
+            frame = self.latest_pair[0]
+        if frame is not self.displayed_frame:
             self.displayed_frame = frame
-            self.rendered_frame = rendered
             self.last_sizes = None
 
         sizes = tuple(
@@ -422,7 +459,7 @@ class PreviewApp:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, help="Load trained CamVid segmentation weights")
-    parser.add_argument("--class-name", choices=("tree", "car", "building", "road", "sign"), default="tree")
+    parser.add_argument("--class-name", choices=("all", *CLASS_NAMES[1:]), default="all")
     args = parser.parse_args()
     processor = None
     snapshot_processor = None
@@ -433,7 +470,7 @@ def main() -> None:
             from .inference import Segmenter
 
             torch.set_num_threads(min(4, torch.get_num_threads()))
-            processor = Segmenter(args.checkpoint, args.class_name)
+            processor = Segmenter(args.checkpoint)
             if processor.snapshot_only:
                 snapshot_processor = processor.predict_snapshot
                 processor = None
